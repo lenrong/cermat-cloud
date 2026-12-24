@@ -1178,3 +1178,65 @@ export async function seedSampleDataset(actor: UserProfile): Promise<void> {
     handleFirestoreError(error, OperationType.WRITE, 'realisasi');
   }
 }
+
+export async function deleteRealisasiByIds(
+  ids: string[],
+  label: string,
+  actor: UserProfile,
+): Promise<number> {
+  if (!ids.length) return 0;
+  try {
+    for (const chunk of chunkArray(ids, 400)) {
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'realisasi', id));
+      }
+      await batch.commit();
+    }
+    await setDoc(doc(db, 'riwayat', makeLogId('del_rl')), {
+      realisasiId: '',
+      noSp2d: '',
+      kodeOpd: '',
+      aksi: 'IMPOR_DATA',
+      levelPengisian: 'SISTEM',
+      nilaiLama: `${ids.length} baris`,
+      nilaiBaru: 'DIHAPUS',
+      catatan: clampStr(`Hapus data realisasi: ${label}`, LIMITS.catatan),
+      actorUid: actor.uid,
+      actorName: clampStr(actor.displayName || actor.email || 'Admin', LIMITS.displayName),
+      actorRole: actor.role,
+      createdAt: serverTimestamp(),
+    });
+    return ids.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'realisasi');
+  }
+}
+
+export async function deleteSampleDataset(actor: UserProfile): Promise<{ deletedRealisasi: number; deletedDpa: number }> {
+  const sampleRlIds = ['rl_sample_001', 'rl_sample_002', 'rl_sample_003', 'rl_sample_004'];
+  const sampleDpaIds = ['dpa_smp_1', 'dpa_smp_2', 'dpa_smp_3', 'dpa_smp_4'];
+  try {
+    const batch = writeBatch(db);
+    for (const id of sampleRlIds) batch.delete(doc(db, 'realisasi', id));
+    for (const id of sampleDpaIds) batch.delete(doc(db, 'dpaItems', id));
+    await batch.commit();
+    await setDoc(doc(db, 'riwayat', makeLogId('del_smp')), {
+      realisasiId: '',
+      noSp2d: '',
+      kodeOpd: '',
+      aksi: 'IMPOR_DATA',
+      levelPengisian: 'SISTEM',
+      nilaiLama: 'Data contoh',
+      nilaiBaru: 'DIHAPUS',
+      catatan: clampStr('Menghapus data contoh APBD (rl_sample_* & dpa_smp_*)', LIMITS.catatan),
+      actorUid: actor.uid,
+      actorName: clampStr(actor.displayName || actor.email || 'Admin', LIMITS.displayName),
+      actorRole: actor.role,
+      createdAt: serverTimestamp(),
+    });
+    return { deletedRealisasi: sampleRlIds.length, deletedDpa: sampleDpaIds.length };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'realisasi');
+  }
+}

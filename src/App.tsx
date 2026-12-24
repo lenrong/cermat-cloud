@@ -417,6 +417,7 @@ export default function App() {
             <ImporDataView
               profile={profile}
               dpaItems={dpaItems}
+              realisasi={realisasi}
               onDataImported={() => loadWorkspace(profile)}
               onSeedSample={handleSeedSample}
               seeding={seeding}

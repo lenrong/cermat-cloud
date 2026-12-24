@@ -175,6 +175,43 @@ interface DetectedHeader {
   score: number;
 }
 
+function pickDateColumn(vals: string[]): number {
+  const match = (fn: (v: string) => boolean) => vals.findIndex((v) => v && fn(v));
+  // Priority 1: Explicit SP2D date
+  let idx = match((v) => v.includes('sp2d') && (v.includes('tgl') || v.includes('tanggal')));
+  if (idx >= 0) return idx + 1;
+  // Priority 2: Settlement / cash / payment / transaction date
+  idx = match(
+    (v) =>
+      (v.includes('tgl') || v.includes('tanggal')) &&
+      (v.includes('cair') ||
+        v.includes('bayar') ||
+        v.includes('transfer') ||
+        v.includes('transaksi') ||
+        v.includes('buku') ||
+        v.includes('realisasi') ||
+        v.includes('bukti')),
+  );
+  if (idx >= 0) return idx + 1;
+  // Priority 3: Generic date columns, excluding administrative doc dates (DPA/SPD/SK/Kontrak/SPP/SPM)
+  idx = match(
+    (v) =>
+      (v.includes('tanggal') || v === 'tgl' || v === 'date') &&
+      !v.includes('dpa') &&
+      !v.includes('spd') &&
+      !v.includes('kontrak') &&
+      !v.includes('spp') &&
+      !v.includes('spm') &&
+      !v.includes('lahir') &&
+      !v.includes('cetak') &&
+      !v.includes('sk'),
+  );
+  if (idx >= 0) return idx + 1;
+  // Priority 4: Any remaining date column
+  idx = match((v) => HEADER_MATCHERS.tanggalSp2d(v));
+  return idx >= 0 ? idx + 1 : -1;
+}
+
 function detectHeader(ws: ExcelJS.Worksheet, mm: Map<string, string>, maxScan = 50): DetectedHeader | null {
   const limit = Math.min(ws.rowCount || 0, maxScan);
   let best: DetectedHeader | null = null;
@@ -194,12 +231,12 @@ function detectHeader(ws: ExcelJS.Worksheet, mm: Map<string, string>, maxScan = 
     let score = 0;
     (Object.keys(HEADER_MATCHERS) as HeaderKey[]).forEach((k) => {
       if (k === 'tanggalSp2d') {
-        const sp2dDateIdx = vals.findIndex((v) => v && v.includes('sp2d') && (v.includes('tgl') || v.includes('tanggal')));
-        if (sp2dDateIdx >= 0) {
-          found[k] = sp2dDateIdx + 1;
+        const col = pickDateColumn(vals);
+        if (col > 0) {
+          found[k] = col;
           score++;
-          return;
         }
+        return;
       }
       const i = vals.findIndex((v) => v && HEADER_MATCHERS[k](v));
       if (i >= 0) {
@@ -372,45 +409,75 @@ function formatIsoDate(year: number, monthIndex: number, day: number): string {
   return `${year}-${String(monthIndex).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+function unwrapExcelValue(raw: unknown): unknown {
+  if (raw && typeof raw === 'object' && !(raw instanceof Date)) {
+    const obj = raw as Record<string, unknown>;
+    if ('result' in obj) return unwrapExcelValue(obj.result);
+    if ('text' in obj) return unwrapExcelValue(obj.text);
+    if (Array.isArray(obj.richText)) {
+      return obj.richText.map((x) => String((x as { text?: unknown }).text ?? '')).join('');
+    }
+    return null;
+  }
+  return raw;
+}
+
+function detectDateOrder(
+  ws: ExcelJS.Worksheet,
+  mm: Map<string, string>,
+  startRow: number,
+  col: number,
+): 'DMY' | 'MDY' {
+  let dmyEvidence = 0;
+  let mdyEvidence = 0;
+  const maxScan = Math.min(ws.rowCount, startRow + 500);
+  for (let r = startRow; r <= maxScan; r++) {
+    const val = unwrapExcelValue(cv(ws, r, col, mm));
+    if (typeof val !== 'string') continue;
+    const s = val.trim();
+    const m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?:\s.*)?$/.exec(s);
+    if (!m) continue;
+    const first = Number(m[1]);
+    const second = Number(m[2]);
+    if (first > 12 && second >= 1 && second <= 12) dmyEvidence++;
+    if (second > 12 && first >= 1 && first <= 12) mdyEvidence++;
+  }
+  if (mdyEvidence > dmyEvidence) return 'MDY';
+  return 'DMY';
+}
+
 function parseExcelDate(
   raw: unknown,
   fallbackYear: number,
+  order: 'DMY' | 'MDY' = 'DMY',
 ): { iso: string; bulan: MonthName; bulanIndex: number; tahun: number } | null {
-  if (raw == null || raw === '') return null;
+  const val = unwrapExcelValue(raw);
+  if (val == null || val === '') return null;
 
-  if (typeof raw === 'object' && !(raw instanceof Date)) {
-    const obj = raw as Record<string, unknown>;
-    if ('result' in obj) return parseExcelDate(obj.result, fallbackYear);
-    if ('text' in obj) return parseExcelDate(obj.text, fallbackYear);
-    if (Array.isArray(obj.richText)) {
-      const joined = obj.richText.map((x) => String((x as { text?: unknown }).text ?? '')).join('');
-      return parseExcelDate(joined, fallbackYear);
-    }
-    return null;
-  }
-
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    const year = raw.getUTCFullYear();
-    const monthIndex = raw.getUTCMonth() + 1;
-    const day = raw.getUTCDate();
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    // Round to nearest minute to avoid ExcelJS serial float drift (e.g. 2026-01-31T23:59:59.999Z)
+    const rounded = new Date(Math.round(val.getTime() / 60000) * 60000);
+    const year = rounded.getUTCFullYear();
+    const monthIndex = rounded.getUTCMonth() + 1;
+    const day = rounded.getUTCDate();
     if (year >= 2000 && year <= 2100 && monthIndex >= 1 && monthIndex <= 12) {
       return { iso: formatIsoDate(year, monthIndex, day), bulan: MONTHS[monthIndex - 1], bulanIndex: monthIndex, tahun: year };
     }
     return null;
   }
 
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 30000 && raw < 80000) {
-    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
-    const d = new Date(utcMs);
-    const year = d.getUTCFullYear();
-    const monthIndex = d.getUTCMonth() + 1;
-    const day = d.getUTCDate();
+  if (typeof val === 'number' && Number.isFinite(val) && val > 30000 && val < 80000) {
+    const utcMs = Math.round((val - 25569) * 86400 * 1000);
+    const rounded = new Date(Math.round(utcMs / 60000) * 60000);
+    const year = rounded.getUTCFullYear();
+    const monthIndex = rounded.getUTCMonth() + 1;
+    const day = rounded.getUTCDate();
     if (year >= 2000 && year <= 2100 && monthIndex >= 1 && monthIndex <= 12) {
       return { iso: formatIsoDate(year, monthIndex, day), bulan: MONTHS[monthIndex - 1], bulanIndex: monthIndex, tahun: year };
     }
   }
 
-  const s = String(raw).trim();
+  const s = String(val).trim();
   if (!s) return null;
 
   // YYYY-MM-DD or YYYY/MM/DD
@@ -424,19 +491,21 @@ function parseExcelDate(
     }
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YY
-  const idMatch = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?:\s.*)?$/.exec(s);
-  if (idMatch) {
-    const day = Number(idMatch[1]);
-    const monthIndex = Number(idMatch[2]);
-    let year = Number(idMatch[3]);
+  // DD/MM/YYYY or MM/DD/YYYY (auto-detected per column)
+  const sepMatch = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?:\s.*)?$/.exec(s);
+  if (sepMatch) {
+    const first = Number(sepMatch[1]);
+    const second = Number(sepMatch[2]);
+    let year = Number(sepMatch[3]);
     if (year < 100) year += 2000;
+    const day = order === 'MDY' ? second : first;
+    const monthIndex = order === 'MDY' ? first : second;
     if (year >= 2000 && year <= 2100 && monthIndex >= 1 && monthIndex <= 12 && day >= 1 && day <= 31) {
       return { iso: formatIsoDate(year, monthIndex, day), bulan: MONTHS[monthIndex - 1], bulanIndex: monthIndex, tahun: year };
     }
   }
 
-  // Text month name e.g. "18 Januari 2026" or "24 Feb 26" or "Mei 2026"
+  // Text month name e.g. "18 Februari 2026", "24-Feb-26", or "Mei 2026"
   const lower = s.toLowerCase();
   for (const entry of MONTH_TEXT_MAP) {
     const foundToken = entry.tokens.find((tok) => new RegExp(`(^|[^a-z])${tok}([^a-z]|$)`).test(lower));
@@ -467,17 +536,35 @@ export async function parseRealisasiExcel(
   hasDateCol: boolean;
   monthSummary: string[];
   emptyDateRows: number;
+  detectedDateColName: string;
+  detectedDateOrder: 'DMY' | 'MDY';
+  sampleDates: string[];
 }> {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(await file.arrayBuffer());
 
-  const rows: ParsedRealisasiRow[] = [];
-  const opdMap = new Map<string, { id: string; kodeOpd: string; namaOpd: string }>();
-  const monthCountMap = new Map<string, number>();
+  interface DraftRow {
+    seq: number;
+    kOpd: string;
+    nOpd: string;
+    kSub: string;
+    nSub: string;
+    kAk: string;
+    nAk: string;
+    rawSp2d: string;
+    rawDateStr: string;
+    uraian: string;
+    nilaiRealisasi: number;
+    parsedDate: { iso: string; bulan: MonthName; bulanIndex: number; tahun: number } | null;
+  }
+
+  const drafts: DraftRow[] = [];
   let hasNoSp2dCol = false;
   let hasDateCol = false;
-  let emptyDateRows = 0;
-  let lastValidDate: { iso: string; bulan: MonthName; bulanIndex: number; tahun: number } | null = null;
+  let detectedDateColName = '';
+  let detectedDateOrder: 'DMY' | 'MDY' = 'DMY';
+  let firstValidDate: { iso: string; bulan: MonthName; bulanIndex: number; tahun: number } | null = null;
+  const sampleDates: string[] = [];
   let seq = 0;
 
   for (const ws of wb.worksheets) {
@@ -492,7 +579,15 @@ export async function parseRealisasiExcel(
     if (!hdr) continue;
     const c = hdr.cols;
     if (c.noSp2d) hasNoSp2dCol = true;
-    if (c.tanggalSp2d) hasDateCol = true;
+    let dateOrder: 'DMY' | 'MDY' = 'DMY';
+    if (c.tanggalSp2d) {
+      hasDateCol = true;
+      if (!detectedDateColName) {
+        detectedDateColName = toStr(cv(ws, hdr.row, c.tanggalSp2d, mm)) || `Kolom ${c.tanggalSp2d}`;
+      }
+      dateOrder = detectDateOrder(ws, mm, hdr.row + 1, c.tanggalSp2d);
+      detectedDateOrder = dateOrder;
+    }
     const opdCol = c.kodeOpd || c.kodeUnit || null;
 
     for (let r = hdr.row + 1; r <= ws.rowCount; r++) {
@@ -506,73 +601,95 @@ export async function parseRealisasiExcel(
       if ((!kSub && !nSub) || (!kAk && !nAk)) continue;
       seq++;
 
-      const parsedDate = c.tanggalSp2d ? parseExcelDate(cv(ws, r, c.tanggalSp2d, mm), fallbackTahun) : null;
+      const rawDateVal = c.tanggalSp2d ? cv(ws, r, c.tanggalSp2d, mm) : null;
+      const parsedDate = c.tanggalSp2d ? parseExcelDate(rawDateVal, fallbackTahun, dateOrder) : null;
       if (parsedDate) {
-        lastValidDate = parsedDate;
-      } else {
-        emptyDateRows++;
+        if (!firstValidDate) firstValidDate = parsedDate;
+        if (sampleDates.length < 3) {
+          sampleDates.push(`${parsedDate.iso} (${parsedDate.bulan})`);
+        }
       }
 
-      const now = new Date();
-      const effectiveDate = parsedDate || lastValidDate || {
-        iso: '',
-        bulan: MONTHS[now.getMonth()],
-        bulanIndex: now.getMonth() + 1,
-        tahun: fallbackTahun,
-      };
-
-      const monthKey = `${effectiveDate.bulan} ${effectiveDate.tahun}`;
-      monthCountMap.set(monthKey, (monthCountMap.get(monthKey) || 0) + 1);
-
-      const effectiveOpdCode = kOpd || sanitizeDocId(nOpd || 'UMUM', LIMITS.kodeOpd);
-      const rawSp2d = c.noSp2d ? toStr(cv(ws, r, c.noSp2d, mm)) : '';
-      const noSp2d = clampStr(
-        rawSp2d || `AUTO-${String(effectiveDate.bulanIndex).padStart(2, '0')}-${effectiveDate.tahun}-${String(seq).padStart(4, '0')}`,
-        LIMITS.noSp2d,
-      );
-      const tanggalSp2d = clampStr(
-        parsedDate?.iso || (c.tanggalSp2d ? toStr(cv(ws, r, c.tanggalSp2d, mm)) : ''),
-        LIMITS.tanggalSp2d,
-      );
-      const uraian = clampStr(c.uraian ? toStr(cv(ws, r, c.uraian, mm)) : '', LIMITS.uraian);
-      const nilaiRealisasi = c.nilai ? toNum(cv(ws, r, c.nilai, mm)) : 0;
-
-      const rowHash = hashKey(
-        `${effectiveDate.tahun}|${effectiveDate.bulanIndex}|${cleanCode(noSp2d)}|${cleanCode(effectiveOpdCode)}|${cleanCode(kSub)}|${cleanCode(kAk)}|${seq}`,
-      );
-      rows.push({
-        id: sanitizeDocId(`rl_${effectiveDate.tahun}${String(effectiveDate.bulanIndex).padStart(2, '0')}_${rowHash}`, LIMITS.docId),
-        noSp2d,
-        tanggalSp2d,
-        bulan: effectiveDate.bulan,
-        bulanIndex: effectiveDate.bulanIndex,
-        tahun: effectiveDate.tahun,
-        kodeOpd: effectiveOpdCode,
-        namaOpd: nOpd || effectiveOpdCode,
-        kodeSubKeg: kSub,
-        namaSubKeg: nSub,
-        kodeAkun: kAk,
-        namaAkun: nAk,
-        uraian,
-        nilaiRealisasi,
+      drafts.push({
+        seq,
+        kOpd,
+        nOpd,
+        kSub,
+        nSub,
+        kAk,
+        nAk,
+        rawSp2d: c.noSp2d ? toStr(cv(ws, r, c.noSp2d, mm)) : '',
+        rawDateStr: c.tanggalSp2d ? toStr(rawDateVal) : '',
+        uraian: clampStr(c.uraian ? toStr(cv(ws, r, c.uraian, mm)) : '', LIMITS.uraian),
+        nilaiRealisasi: c.nilai ? toNum(cv(ws, r, c.nilai, mm)) : 0,
+        parsedDate,
       });
-
-      const opdId = sanitizeDocId(`opd_${hashKey(cleanCode(effectiveOpdCode))}`, LIMITS.docId);
-      if (!opdMap.has(opdId)) {
-        opdMap.set(opdId, {
-          id: opdId,
-          kodeOpd: effectiveOpdCode,
-          namaOpd: nOpd || effectiveOpdCode,
-        });
-      }
     }
   }
 
-  if (!rows.length) {
+  if (!drafts.length) {
     throw new Error('Tidak ada baris realisasi yang terbaca. Pastikan file memiliki kolom OPD, Sub Kegiatan, dan Akun/Rekening.');
   }
   if (!hasDateCol) {
     throw new Error('Kolom Tanggal SP2D / Tanggal tidak ditemukan di file Excel. Pastikan file memiliki kolom tanggal agar bulan terdeteksi otomatis.');
+  }
+  if (!firstValidDate) {
+    throw new Error(
+      `Kolom tanggal terdeteksi ("${detectedDateColName}"), namun tidak ada nilai tanggal yang valid. Periksa isi kolom tersebut.`,
+    );
+  }
+
+  const rows: ParsedRealisasiRow[] = [];
+  const opdMap = new Map<string, { id: string; kodeOpd: string; namaOpd: string }>();
+  const monthCountMap = new Map<string, number>();
+  let emptyDateRows = 0;
+  let lastValidDate = firstValidDate;
+
+  for (const d of drafts) {
+    if (d.parsedDate) {
+      lastValidDate = d.parsedDate;
+    } else {
+      emptyDateRows++;
+    }
+    const effectiveDate = d.parsedDate || lastValidDate;
+    const monthKey = `${effectiveDate.bulan} ${effectiveDate.tahun}`;
+    monthCountMap.set(monthKey, (monthCountMap.get(monthKey) || 0) + 1);
+
+    const effectiveOpdCode = d.kOpd || sanitizeDocId(d.nOpd || 'UMUM', LIMITS.kodeOpd);
+    const noSp2d = clampStr(
+      d.rawSp2d || `AUTO-${String(effectiveDate.bulanIndex).padStart(2, '0')}-${effectiveDate.tahun}-${String(d.seq).padStart(4, '0')}`,
+      LIMITS.noSp2d,
+    );
+    const tanggalSp2d = clampStr(d.parsedDate?.iso || d.rawDateStr, LIMITS.tanggalSp2d);
+    const rowHash = hashKey(
+      `${effectiveDate.tahun}|${effectiveDate.bulanIndex}|${cleanCode(noSp2d)}|${cleanCode(effectiveOpdCode)}|${cleanCode(d.kSub)}|${cleanCode(d.kAk)}|${d.seq}`,
+    );
+
+    rows.push({
+      id: sanitizeDocId(`rl_${effectiveDate.tahun}${String(effectiveDate.bulanIndex).padStart(2, '0')}_${rowHash}`, LIMITS.docId),
+      noSp2d,
+      tanggalSp2d,
+      bulan: effectiveDate.bulan,
+      bulanIndex: effectiveDate.bulanIndex,
+      tahun: effectiveDate.tahun,
+      kodeOpd: effectiveOpdCode,
+      namaOpd: d.nOpd || effectiveOpdCode,
+      kodeSubKeg: d.kSub,
+      namaSubKeg: d.nSub,
+      kodeAkun: d.kAk,
+      namaAkun: d.nAk,
+      uraian: d.uraian,
+      nilaiRealisasi: d.nilaiRealisasi,
+    });
+
+    const opdId = sanitizeDocId(`opd_${hashKey(cleanCode(effectiveOpdCode))}`, LIMITS.docId);
+    if (!opdMap.has(opdId)) {
+      opdMap.set(opdId, {
+        id: opdId,
+        kodeOpd: effectiveOpdCode,
+        namaOpd: d.nOpd || effectiveOpdCode,
+      });
+    }
   }
 
   const monthSummary = Array.from(monthCountMap.entries()).map(([label, count]) => `${label} (${count})`);
@@ -584,6 +701,9 @@ export async function parseRealisasiExcel(
     hasDateCol,
     monthSummary,
     emptyDateRows,
+    detectedDateColName,
+    detectedDateOrder,
+    sampleDates,
   };
 }
 

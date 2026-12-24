@@ -1,15 +1,18 @@
-import { useState } from 'react';
-import { Upload, Check, AlertCircle, Database, FileSpreadsheet, Save } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Upload, Check, AlertCircle, Database, FileSpreadsheet, Save, Trash2 } from 'lucide-react';
 import {
   MONTHS,
   ROLE_LABELS,
   type DpaItem,
   type OpdItem,
+  type RealisasiItem,
   type UserProfile,
   type UserRole,
 } from '../types';
 import { parseDpaExcel, parseRealisasiExcel, processClassicCombined } from '../lib/excelEngine';
 import {
+  deleteRealisasiByIds,
+  deleteSampleDataset,
   importDpaToFirestore,
   importRealisasiToFirestore,
   updateUserRole,
@@ -19,6 +22,7 @@ import {
 interface ImporDataViewProps {
   profile: UserProfile;
   dpaItems: DpaItem[];
+  realisasi: RealisasiItem[];
   onDataImported: () => Promise<void>;
   onSeedSample: () => Promise<void>;
   seeding: boolean;
@@ -27,6 +31,7 @@ interface ImporDataViewProps {
 export function ImporDataView({
   profile,
   dpaItems,
+  realisasi,
   onDataImported,
   onSeedSample,
   seeding,
@@ -34,8 +39,40 @@ export function ImporDataView({
   const [tahun, setTahun] = useState<number>(new Date().getFullYear());
   const [dpaStatus, setDpaStatus] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [rlStatus, setRlStatus] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
+  const [cleanupStatus, setCleanupStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busyDpa, setBusyDpa] = useState(false);
   const [busyRl, setBusyRl] = useState(false);
+  const [busyDeleteKey, setBusyDeleteKey] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+
+  const sampleRlCount = useMemo(
+    () => realisasi.filter((r) => r.id.startsWith('rl_sample_')).length,
+    [realisasi],
+  );
+  const sampleDpaCount = useMemo(
+    () => dpaItems.filter((d) => d.id.startsWith('dpa_smp_')).length,
+    [dpaItems],
+  );
+
+  const monthGroups = useMemo(() => {
+    const map = new Map<string, { label: string; tahun: number; bulanIndex: number; ids: string[]; sampleCount: number }>();
+    for (const r of realisasi) {
+      const key = `${r.tahun}-${String(r.bulanIndex).padStart(2, '0')}`;
+      const cur = map.get(key) || {
+        label: `${r.bulan} ${r.tahun}`,
+        tahun: r.tahun,
+        bulanIndex: r.bulanIndex,
+        ids: [],
+        sampleCount: 0,
+      };
+      cur.ids.push(r.id);
+      if (r.id.startsWith('rl_sample_')) cur.sampleCount++;
+      map.set(key, cur);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([key, val]) => ({ key, ...val }));
+  }, [realisasi]);
 
   async function handleDpaUpload(file: File | undefined) {
     if (!file) return;
@@ -88,12 +125,18 @@ export function ImporDataView({
         (text) => setRlStatus({ type: 'info', text }),
       );
       await onDataImported();
-      const notes: string[] = [`Periode terdeteksi: ${parsed.monthSummary.join(', ')}.`];
+      const notes: string[] = [
+        `Periode terdeteksi: ${parsed.monthSummary.join(', ')}.`,
+        `Kolom tanggal: "${parsed.detectedDateColName}" (${parsed.detectedDateOrder === 'MDY' ? 'MM/DD/YYYY' : 'DD/MM/YYYY'}).`,
+      ];
+      if (parsed.sampleDates.length) {
+        notes.push(`Contoh terbaca: ${parsed.sampleDates.join(', ')}.`);
+      }
       if (!parsed.hasNoSp2dCol) {
         notes.push('Kolom Nomor SP2D tidak ditemukan sehingga dibuatkan kode SP2D otomatis.');
       }
       if (parsed.emptyDateRows > 0) {
-        notes.push(`${parsed.emptyDateRows} baris tanpa tanggal mengikuti baris sebelumnya.`);
+        notes.push(`${parsed.emptyDateRows} baris tanpa tanggal mengikuti tanggal terdekat yang valid.`);
       }
       setRlStatus({
         type: 'ok',
@@ -103,6 +146,36 @@ export function ImporDataView({
       setRlStatus({ type: 'err', text: err instanceof Error ? err.message : 'Gagal impor realisasi.' });
     } finally {
       setBusyRl(false);
+    }
+  }
+
+  async function handleDeleteSample() {
+    setBusyDeleteKey('SAMPLE');
+    setCleanupStatus(null);
+    try {
+      await deleteSampleDataset(profile);
+      await onDataImported();
+      setConfirmDeleteKey(null);
+      setCleanupStatus({ type: 'ok', text: 'Data contoh APBD berhasil dihapus dari database.' });
+    } catch (err) {
+      setCleanupStatus({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus data contoh.' });
+    } finally {
+      setBusyDeleteKey(null);
+    }
+  }
+
+  async function handleDeleteMonth(key: string, label: string, ids: string[]) {
+    setBusyDeleteKey(key);
+    setCleanupStatus(null);
+    try {
+      const deleted = await deleteRealisasiByIds(ids, label, profile);
+      await onDataImported();
+      setConfirmDeleteKey(null);
+      setCleanupStatus({ type: 'ok', text: `${deleted.toLocaleString('id-ID')} baris realisasi periode ${label} berhasil dihapus.` });
+    } catch (err) {
+      setCleanupStatus({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus data bulan tersebut.' });
+    } finally {
+      setBusyDeleteKey(null);
     }
   }
 
@@ -180,7 +253,7 @@ export function ImporDataView({
         <div>
           <h2 className="text-base font-semibold text-slate-900">2. Impor Laporan Realisasi SP2D</h2>
           <p className="text-xs text-slate-600 mt-0.5">
-            Bulan dan tahun otomatis dibaca dari kolom tanggal di dalam file Excel (mendukung file gabungan lintas bulan). DPA dipasangkan hanya sebagai pembanding.
+            Bulan dan tahun otomatis dibaca dari kolom tanggal di dalam file Excel (mendukung file gabungan lintas bulan, format DD/MM/YYYY maupun MM/DD/YYYY). DPA dipasangkan hanya sebagai pembanding.
           </p>
         </div>
 
@@ -201,7 +274,7 @@ export function ImporDataView({
 
         {rlStatus && (
           <div
-            className={`flex items-center gap-2 text-xs px-3 py-2.5 rounded-lg border ${
+            className={`flex items-start gap-2 text-xs px-3 py-2.5 rounded-lg border leading-relaxed ${
               rlStatus.type === 'ok'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 : rlStatus.type === 'err'
@@ -209,11 +282,114 @@ export function ImporDataView({
                   : 'bg-slate-50 border-slate-200 text-slate-700'
             }`}
           >
-            {rlStatus.type === 'ok' ? <Check className="w-4 h-4 shrink-0" /> : rlStatus.type === 'err' ? <AlertCircle className="w-4 h-4 shrink-0" /> : null}
+            {rlStatus.type === 'ok' ? <Check className="w-4 h-4 shrink-0 mt-0.5" /> : rlStatus.type === 'err' ? <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" /> : null}
             <span>{rlStatus.text}</span>
           </div>
         )}
       </div>
+
+      {/* Step 3: Stored Realisasi Overview & Cleanup */}
+      {(monthGroups.length > 0 || sampleDpaCount > 0) && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Data Realisasi Tersimpan per Periode</h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Periksa periode bulan yang saat ini tersimpan di database. Jika ada data contoh atau hasil impor bulan yang keliru, Anda dapat menghapusnya di sini.
+              </p>
+            </div>
+            {(sampleRlCount > 0 || sampleDpaCount > 0) && (
+              confirmDeleteKey === 'SAMPLE' ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busyDeleteKey === 'SAMPLE'}
+                    onClick={() => void handleDeleteSample()}
+                    className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {busyDeleteKey === 'SAMPLE' ? 'Menghapus...' : 'Ya, Hapus Data Contoh'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteKey(null)}
+                    className="px-3 py-1.5 border border-slate-300 bg-white text-slate-700 text-xs font-medium rounded-lg cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteKey('SAMPLE')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Hapus Data Contoh ({sampleRlCount} SP2D)
+                </button>
+              )
+            )}
+          </div>
+
+          {cleanupStatus && (
+            <div
+              className={`flex items-center gap-2 text-xs px-3 py-2.5 rounded-lg border ${
+                cleanupStatus.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border-red-200 text-red-700'
+              }`}
+            >
+              {cleanupStatus.type === 'ok' ? <Check className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+              <span>{cleanupStatus.text}</span>
+            </div>
+          )}
+
+          {monthGroups.length > 0 && (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+              {monthGroups.map((g) => (
+                <div key={g.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-slate-50">
+                  <div className="flex items-center gap-3">
+                    <span className="font-semibold text-slate-900">{g.label}</span>
+                    <span className="text-slate-600 tabular-nums">{g.ids.length.toLocaleString('id-ID')} baris</span>
+                    {g.sampleCount > 0 && (
+                      <span className="text-amber-700 font-medium">
+                        (termasuk {g.sampleCount} data contoh)
+                      </span>
+                    )}
+                  </div>
+                  {confirmDeleteKey === g.key ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyDeleteKey === g.key}
+                        onClick={() => void handleDeleteMonth(g.key, g.label, g.ids)}
+                        className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-md cursor-pointer disabled:opacity-50"
+                      >
+                        {busyDeleteKey === g.key ? 'Menghapus...' : 'Konfirmasi Hapus'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteKey(null)}
+                        className="px-2.5 py-1 border border-slate-300 bg-white text-slate-700 rounded-md cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteKey(g.key)}
+                      className="inline-flex items-center gap-1 text-red-600 hover:text-red-800 font-medium cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Hapus Periode
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
