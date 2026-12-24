@@ -1,22 +1,24 @@
 import { useMemo, useState } from 'react';
 import { Download, Check, AlertCircle } from 'lucide-react';
-import { MONTHS, type OpdItem, type RealisasiItem, type RiwayatLog, type UserProfile } from '../types';
+import { MONTHS, type DpaItem, type OpdItem, type RealisasiItem, type RiwayatLog, type UserProfile } from '../types';
 import {
   exportAuditTrail,
   exportLaporanGabungan4Versi,
   exportPerbandinganVersi,
   exportRekapPerOpd,
   exportRekapSumberDana,
+  exportRekapSumberDanaSemuaVersi,
 } from '../lib/excelEngine';
 
 interface LaporanViewProps {
   profile: UserProfile;
   realisasi: RealisasiItem[];
+  dpaItems: DpaItem[];
   opdList: OpdItem[];
   riwayat: RiwayatLog[];
 }
 
-export function LaporanView({ profile, realisasi, opdList, riwayat }: LaporanViewProps) {
+export function LaporanView({ profile, realisasi, dpaItems, opdList, riwayat }: LaporanViewProps) {
   const [bulan, setBulan] = useState<string>('ALL');
   const [kodeOpd, setKodeOpd] = useState<string>('ALL');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -29,6 +31,10 @@ export function LaporanView({ profile, realisasi, opdList, riwayat }: LaporanVie
       return true;
     });
   }, [realisasi, bulan, kodeOpd]);
+
+  const filteredDpa = useMemo(() => {
+    return dpaItems.filter((d) => (kodeOpd === 'ALL' ? true : d.kodeOpd === kodeOpd));
+  }, [dpaItems, kodeOpd]);
 
   const selisihRows = useMemo(
     () => filtered.filter((r) => r.statusRekon === 'PERLU_REKON'),
@@ -51,48 +57,56 @@ export function LaporanView({ profile, realisasi, opdList, riwayat }: LaporanVie
   const reports = [
     {
       id: 'gabungan',
-      title: 'Laporan Tahunan Gabungan (AB/AC + 4 Versi)',
-      desc: '1 sheet siap pivot berisi kolom AB Sumber Dana Final, AC Bulan, ditambah kolom DPA, OPD, Perbend, dan Kasda.',
-      meta: `${filtered.length} baris`,
+      title: 'Laporan Tahunan Gabungan (Kolom AB dan AC serta Empat Versi)',
+      desc: 'Satu lembar kerja siap olah tabel pivot yang memuat kolom AB Sumber Dana Final, kolom AC Bulan, serta perbandingan Data DPA, Perangkat Daerah, Perbendaharaan, dan Kas Daerah.',
+      meta: `${filtered.length} baris transaksi`,
       action: () => exportLaporanGabungan4Versi(filtered, 'Laporan_Tahunan_Gabungan_4_Versi'),
       disabled: filtered.length === 0,
     },
     {
       id: 'perbandingan',
-      title: 'Perbandingan 4 Versi vs DPA',
-      desc: 'Menampilkan perbandingan sumber dana OPD, Perbendaharaan, Kasda, Final, dan penanda selisih terhadap DPA pembanding.',
-      meta: `${filtered.length} baris`,
+      title: 'Perbandingan Empat Versi terhadap DPA',
+      desc: 'Menampilkan perbandingan sumber dana versi Perangkat Daerah, Perbendaharaan, Kas Daerah, Keputusan Final, serta penanda selisih terhadap Data DPA pembanding.',
+      meta: `${filtered.length} baris transaksi`,
       action: () => exportPerbandinganVersi(filtered, 'Perbandingan_4_Versi_DPA'),
       disabled: filtered.length === 0,
     },
     {
       id: 'selisih',
-      title: 'Daftar Selisih / Perlu Rekonsiliasi',
-      desc: 'Khusus baris yang memiliki perbedaan pilihan antar OPD, Perbendaharaan, dan Kasda untuk bahan rapat rekonsiliasi.',
-      meta: `${selisihRows.length} baris`,
-      action: () => exportPerbandinganVersi(selisihRows, 'Daftar_Selisih_Perlu_Rekon'),
+      title: 'Daftar Selisih yang Memerlukan Rekonsiliasi',
+      desc: 'Khusus baris transaksi yang memiliki perbedaan penetapan antara Perangkat Daerah, Perbendaharaan, dan Kas Daerah sebagai bahan rapat rekonsiliasi.',
+      meta: `${selisihRows.length} baris selisih`,
+      action: () => exportPerbandinganVersi(selisihRows, 'Daftar_Selisih_Perlu_Rekonsiliasi'),
       disabled: selisihRows.length === 0,
     },
     {
+      id: 'sumberdana_vers',
+      title: 'Rekapitulasi Sumber Dana (Seluruh Versi)',
+      desc: 'Ringkasan nilai realisasi per sumber dana untuk Pagu DPA, versi Perangkat Daerah, Perbendaharaan, Kas Daerah, dan Keputusan Final.',
+      meta: `${filtered.length} baris transaksi`,
+      action: () => exportRekapSumberDanaSemuaVersi(filtered, filteredDpa, 'Rekapitulasi_Sumber_Dana_Semua_Versi'),
+      disabled: filtered.length === 0 && filteredDpa.length === 0,
+    },
+    {
       id: 'sumberdana',
-      title: 'Rekap per Sumber Dana Final',
-      desc: 'Ringkasan nilai realisasi dan jumlah baris yang dikelompokkan berdasarkan Sumber Dana Final.',
-      meta: `${filtered.length} baris sumber`,
+      title: 'Rekapitulasi per Sumber Dana Final',
+      desc: 'Ringkasan nilai realisasi dan jumlah baris transaksi yang dikelompokkan berdasarkan Sumber Dana Final.',
+      meta: `${filtered.length} baris sumber dana`,
       action: () => exportRekapSumberDana(filtered),
       disabled: filtered.length === 0,
     },
     {
       id: 'opd',
-      title: 'Rekap Progres per OPD / SKPD',
-      desc: 'Persentase pengisian OPD, Perbendaharaan, Kasda, jumlah selisih, dan tingkat penyelesaian Final per OPD.',
-      meta: `${new Set(filtered.map((r) => r.kodeOpd)).size} OPD`,
+      title: 'Rekapitulasi Progres per Perangkat Daerah',
+      desc: 'Persentase pengisian oleh Perangkat Daerah, Perbendaharaan, Kas Daerah, jumlah selisih, dan tingkat penyelesaian Final per Perangkat Daerah.',
+      meta: `${new Set(filtered.map((r) => r.kodeOpd)).size} Perangkat Daerah`,
       action: () => exportRekapPerOpd(filtered),
       disabled: filtered.length === 0,
     },
     {
       id: 'audit',
-      title: 'Audit Trail / Riwayat Perubahan',
-      desc: 'Seluruh catatan isian role, kuncian SP2D, keputusan rekonsiliasi, pembuatan BA, dan impor data.',
+      title: 'Riwayat Jejak Audit dan Perubahan Data',
+      desc: 'Seluruh catatan pengisian oleh masing-masing peran, penguncian SP2D, keputusan rekonsiliasi, penyusunan Berita Acara Rekonsiliasi, dan impor data.',
       meta: `${riwayat.length} entri`,
       action: () => exportAuditTrail(riwayat),
       disabled: riwayat.length === 0,
@@ -103,8 +117,8 @@ export function LaporanView({ profile, realisasi, opdList, riwayat }: LaporanVie
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-slate-500">Ekspor multi-format Excel (.xlsx)</p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">Multi Laporan APBD</h1>
+          <p className="text-xs font-medium text-slate-500">Ekspor beragam format Excel (.xlsx)</p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">Laporan dan Ekspor Data APBD</h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -125,9 +139,9 @@ export function LaporanView({ profile, realisasi, opdList, riwayat }: LaporanVie
             <select
               value={kodeOpd}
               onChange={(e) => setKodeOpd(e.target.value)}
-              className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg max-w-[240px] focus:outline-none focus:border-blue-600"
+              className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg max-w-[260px] focus:outline-none focus:border-blue-600"
             >
-              <option value="ALL">Semua OPD</option>
+              <option value="ALL">Semua Perangkat Daerah</option>
               {opdList.map((o) => (
                 <option key={o.id} value={o.kodeOpd}>
                   {o.kodeOpd} - {o.namaOpd}

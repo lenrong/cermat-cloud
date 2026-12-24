@@ -1,76 +1,60 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'hendra.keumamuju@gmail.com';
 
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
+// Held strictly in JS memory (never persisted to localStorage / sessionStorage)
+let localSessionToken: string | null = null;
+let testRoleHeader: { role: '' | 'perbend' | 'kasda' | 'opd'; kodeOpd: string } = {
+  role: '',
+  kodeOpd: '',
+};
+
+export function setLocalSessionToken(token: string | null): void {
+  localSessionToken = token;
 }
 
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
+export function getLocalSessionToken(): string | null {
+  return localSessionToken;
 }
 
-export function handleFirestoreError(
-  error: unknown,
-  operationType: OperationType,
-  path: string | null,
-): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+export function setTestRoleOverride(role: '' | 'perbend' | 'kasda' | 'opd', kodeOpd = ''): void {
+  testRoleHeader = { role, kodeOpd };
 }
 
-export async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+export function getTestRoleOverride(): { role: '' | 'perbend' | 'kasda' | 'opd'; kodeOpd: string } {
+  return testRoleHeader;
+}
+
+export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+
+  if (localSessionToken) {
+    headers.set('Authorization', `Bearer ${localSessionToken}`);
+  } else {
+    await auth.authStateReady();
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('Silakan masuk terlebih dahulu.');
+    }
+    const token = await user.getIdToken();
+    headers.set('Authorization', `Bearer ${token}`);
+    if (testRoleHeader.role) {
+      headers.set('X-Test-Role', testRoleHeader.role);
+      if (testRoleHeader.role === 'opd' && testRoleHeader.kodeOpd) {
+        headers.set('X-Test-Opd', testRoleHeader.kodeOpd);
+      }
     }
   }
-}
 
-void testConnection();
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(input, { ...init, headers });
+}

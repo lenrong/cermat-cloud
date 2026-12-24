@@ -1,13 +1,39 @@
-import { ShieldCheck, FileSpreadsheet, Lock, ArrowRight, LogOut, Clock } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { ShieldCheck, FileSpreadsheet, Lock, ArrowRight, LogOut, Clock, KeyRound } from 'lucide-react';
 import type { UserProfile } from '../types';
 
 interface LoginScreenProps {
   onLogin: () => void;
+  onLocalLogin: (username: string, password: string) => Promise<void>;
   loading: boolean;
   error: string;
 }
 
-export function LoginScreen({ onLogin, loading, error }: LoginScreenProps) {
+export function LoginScreen({ onLogin, onLocalLogin, loading, error }: LoginScreenProps) {
+  const [mode, setMode] = useState<'google' | 'local'>('google');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [localError, setLocalError] = useState('');
+  const [localBusy, setLocalBusy] = useState(false);
+
+  async function handleLocalSubmit(e: FormEvent) {
+    e.preventDefault();
+    setLocalError('');
+    if (!username.trim() || !password) {
+      setLocalError('Nama pengguna dan kata sandi wajib diisi.');
+      return;
+    }
+    setLocalBusy(true);
+    try {
+      await onLocalLogin(username.trim(), password);
+      setPassword('');
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Gagal masuk dengan akun sementara.');
+    } finally {
+      setLocalBusy(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <div className="flex-1 max-w-6xl w-full mx-auto px-6 py-12 grid lg:grid-cols-12 gap-12 items-center">
@@ -19,63 +45,149 @@ export function LoginScreen({ onLogin, loading, error }: LoginScreenProps) {
             CERMAT CLOUD
           </h1>
           <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-            Kelola sumber dana realisasi SP2D APBD versi SKPD/OPD, Perbendaharaan, Kasda, dan Final dengan kuncian nomor SP2D. DPA berfungsi sebagai pembanding dan sumber pilihan resmi tanpa ketik bebas.
+            Kelola sumber dana realisasi Surat Perintah Pencairan Dana (SP2D) APBD versi Perangkat Daerah (SKPD/OPD), Perbendaharaan, Kas Daerah, dan Keputusan Final dengan mekanisme penguncian nomor SP2D. Dokumen Pelaksanaan Anggaran (DPA) berfungsi sebagai pembanding dan daftar pilihan resmi.
           </p>
 
           <div className="grid sm:grid-cols-3 gap-6 pt-4 border-t border-slate-200">
             <div className="space-y-1.5">
               <FileSpreadsheet className="w-5 h-5 text-blue-700" />
-              <div className="text-sm font-semibold text-slate-900">Final Otomatis</div>
+              <div className="text-sm font-semibold text-slate-900">Penetapan Final Otomatis</div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Jika ketiga role memilih sama, status otomatis menjadi Final.
+                Apabila ketiga pihak memilih sumber dana yang sama, status transaksi otomatis ditetapkan sebagai Final.
               </p>
             </div>
             <div className="space-y-1.5">
               <ShieldCheck className="w-5 h-5 text-blue-700" />
-              <div className="text-sm font-semibold text-slate-900">Riwayat Utuh</div>
+              <div className="text-sm font-semibold text-slate-900">Rekam Jejak Utuh</div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Isian tiap role tidak diubah saat rekonsiliasi selisih diputuskan.
+                Isian masing-masing pihak tetap tersimpan utuh sebagai jejak audit saat rekonsiliasi selisih diputuskan.
               </p>
             </div>
             <div className="space-y-1.5">
               <Lock className="w-5 h-5 text-blue-700" />
-              <div className="text-sm font-semibold text-slate-900">Isolasi OPD</div>
+              <div className="text-sm font-semibold text-slate-900">Isolasi Perangkat Daerah</div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Setiap OPD hanya mengakses data miliknya sendiri sesuai hak akses.
+                Setiap Perangkat Daerah hanya mengakses data transaksi pada unit kerjanya sesuai kewenangan.
               </p>
             </div>
           </div>
         </div>
 
         <div className="lg:col-span-5">
-          <div className="bg-white border border-slate-200 rounded-xl p-8 space-y-6">
-            <div className="space-y-2">
-              <h2 className="text-xl font-semibold text-slate-900">Masuk ke Workspace</h2>
+          <div className="bg-white border border-slate-200 rounded-xl p-8 space-y-5">
+            <div className="space-y-1.5">
+              <h2 className="text-xl font-semibold text-slate-900">Masuk ke Ruang Kerja</h2>
               <p className="text-sm text-slate-600">
-                Gunakan akun Google terdaftar untuk mengakses dashboard sesuai role Anda.
+                Masuk menggunakan akun Google atau akun sementara yang dibuat oleh Administrator Sistem.
               </p>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-                {error}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={onLogin}
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2.5 px-4 py-3 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <span>{loading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
-
-            <div className="pt-4 border-t border-slate-100 text-xs text-slate-500 leading-relaxed space-y-1">
-              <div>Role tersedia: Admin · SKPD/OPD · Perbendaharaan · Kasda</div>
-              <div>Pengguna baru otomatis menunggu penetapan role oleh Admin.</div>
+            <div className="grid grid-cols-2 border-b border-slate-200 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('google');
+                  setLocalError('');
+                }}
+                className={`py-2.5 border-b-2 transition-colors cursor-pointer ${
+                  mode === 'google'
+                    ? 'border-blue-700 text-blue-700 font-semibold'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Akun Google
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('local');
+                  setLocalError('');
+                }}
+                className={`py-2.5 border-b-2 transition-colors cursor-pointer ${
+                  mode === 'local'
+                    ? 'border-blue-700 text-blue-700 font-semibold'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Akun Sementara
+              </button>
             </div>
+
+            {mode === 'google' ? (
+              <div className="space-y-4">
+                {error && (
+                  <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                    {error}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onLogin}
+                  disabled={loading}
+                  className="w-full flex items-center justify-center gap-2.5 px-4 py-3 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <span>{loading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+
+                <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 leading-relaxed space-y-1">
+                  <div>Peran tersedia: Administrator Sistem · Perangkat Daerah (SKPD/OPD) · Perbendaharaan · Kas Daerah</div>
+                  <div>Pengguna baru otomatis menunggu penetapan peran oleh Administrator Sistem.</div>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleLocalSubmit(e)} className="space-y-4">
+                {(localError || error) && (
+                  <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                    {localError || error}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label htmlFor="local-username" className="block text-xs font-medium text-slate-700">
+                    Nama Pengguna
+                  </label>
+                  <input
+                    id="local-username"
+                    type="text"
+                    autoComplete="username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Contoh: perbend, kasda, opd_1_01_01"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="local-password" className="block text-xs font-medium text-slate-700">
+                    Kata Sandi
+                  </label>
+                  <input
+                    id="local-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Masukkan kata sandi dari Administrator"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={localBusy}
+                  className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>{localBusy ? 'Memverifikasi...' : 'Masuk Akun Sementara'}</span>
+                </button>
+
+                <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 leading-relaxed">
+                  Akun sementara dibuat dan dikelola oleh Administrator pada menu <strong>Manajemen Pengguna &amp; Peran</strong> (khusus Perbendaharaan, Kas Daerah, dan Perangkat Daerah).
+                </div>
+              </form>
+            )}
           </div>
         </div>
       </div>
@@ -99,14 +211,14 @@ export function PendingApprovalScreen({ profile, onLogout, onRefresh }: PendingS
       <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 space-y-5">
         <div className="flex items-center gap-3 text-amber-700">
           <Clock className="w-5 h-5 shrink-0" />
-          <h1 className="text-lg font-semibold text-slate-900">Menunggu Penetapan Role</h1>
+          <h1 className="text-lg font-semibold text-slate-900">Menunggu Penetapan Peran</h1>
         </div>
         <p className="text-sm text-slate-600 leading-relaxed">
-          Akun <strong className="text-slate-900">{profile.email}</strong> telah terdaftar, namun belum ditetapkan role atau OPD oleh Admin sistem.
+          Akun <strong className="text-slate-900">{profile.email}</strong> telah terdaftar, namun belum ditetapkan peran atau Perangkat Daerah oleh Administrator Sistem.
         </p>
         <div className="text-xs text-slate-500 py-3 border-y border-slate-100 space-y-1">
-          <div>Nama: {profile.displayName}</div>
-          <div>Status: Menunggu Persetujuan Admin</div>
+          <div>Nama Lengkap: {profile.displayName}</div>
+          <div>Status: Menunggu Persetujuan Administrator</div>
         </div>
         <div className="flex items-center gap-3">
           <button
@@ -114,7 +226,7 @@ export function PendingApprovalScreen({ profile, onLogout, onRefresh }: PendingS
             onClick={onRefresh}
             className="flex-1 px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
-            Cek Status Lagi
+            Periksa Status Kembali
           </button>
           <button
             type="button"

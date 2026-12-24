@@ -1,15 +1,19 @@
 import ExcelJS from 'exceljs';
 import {
+  AKSI_LABELS,
   LIMITS,
   MONTHS,
+  ROLE_LABELS,
   STATUS_LABELS,
   type BaRekon,
   type BaRekonItem,
+  type DpaItem,
   type MonthName,
   type RealisasiItem,
   type RiwayatLog,
+  type UserRole,
 } from '../types';
-import { clampStr, hashKey, sanitizeDocId } from './reconcile';
+import { clampStr, formatDateTimeIndo, hashKey, sanitizeDocId } from './reconcile';
 
 /* ================= SHARED EXCEL HELPERS ================= */
 function norm(v: unknown): string {
@@ -28,6 +32,22 @@ function cleanName(v: unknown): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+}
+
+const SUMMARY_LABELS = new Set([
+  'jumlah',
+  'total',
+  'subtotal',
+  'sub total',
+  'grand total',
+  'jumlah total',
+  'jumlah seluruhnya',
+  'total keseluruhan',
+]);
+
+function isSummaryText(v: string): boolean {
+  const n = cleanName(v);
+  return !!n && SUMMARY_LABELS.has(n);
 }
 
 function toStr(v: unknown): string {
@@ -68,6 +88,12 @@ function toNum(v: unknown): number {
       return Number(s.replace(',', '.')) || 0;
     }
     return Number(s.replace(/,/g, '')) || 0;
+  }
+  if (s.includes('.') && !s.includes(',')) {
+    const dots = (s.match(/\./g) || []).length;
+    if (dots > 1) {
+      return Number(s.replace(/\./g, '')) || 0;
+    }
   }
   return Number(s) || 0;
 }
@@ -135,6 +161,9 @@ function cv(ws: ExcelJS.Worksheet, r: number, c: number, mm: Map<string, string>
 type HeaderKey =
   | 'noSp2d'
   | 'tanggalSp2d'
+  | 'tanggalTransfer'
+  | 'noSpm'
+  | 'tanggalSpm'
   | 'kodeOpd'
   | 'kodeUnit'
   | 'namaOpd'
@@ -148,15 +177,10 @@ type HeaderKey =
 
 const HEADER_MATCHERS: Record<HeaderKey, (h: string) => boolean> = {
   noSp2d: (h) => h.includes('sp2d') && (h.includes('no') || h.includes('nomor')),
-  tanggalSp2d: (h) =>
-    (h.includes('sp2d') && (h.includes('tgl') || h.includes('tanggal'))) ||
-    h.includes('tanggal') ||
-    h === 'tgl' ||
-    h.includes('tglbayar') ||
-    h.includes('tglcair') ||
-    h.includes('tgltransaksi') ||
-    h.includes('tglbukti') ||
-    h === 'date',
+  tanggalSp2d: (h) => h.includes('sp2d') && (h.includes('tgl') || h.includes('tanggal')),
+  tanggalTransfer: (h) => h.includes('transfer') && (h.includes('tgl') || h.includes('tanggal')),
+  noSpm: (h) => h.includes('spm') && (h.includes('no') || h.includes('nomor')),
+  tanggalSpm: (h) => h.includes('spm') && (h.includes('tgl') || h.includes('tanggal')),
   kodeOpd: (h) => h.includes('kode') && (h.includes('perangkat') || h.includes('opd') || h.includes('skpd')),
   kodeUnit: (h) => h.includes('kode') && h.includes('unit') && !h.includes('perangkat'),
   namaOpd: (h) => !h.includes('kode') && (h.includes('perangkatdaerah') || h === 'opd' || h === 'skpd' || h.includes('namaopd') || h.includes('namaskpd')),
@@ -172,28 +196,25 @@ const HEADER_MATCHERS: Record<HeaderKey, (h: string) => boolean> = {
 interface DetectedHeader {
   row: number;
   cols: Partial<Record<HeaderKey, number>>;
+  fallbackDateCol?: number;
   score: number;
 }
 
-function pickDateColumn(vals: string[]): number {
+function pickFallbackDateColumn(vals: string[]): number {
   const match = (fn: (v: string) => boolean) => vals.findIndex((v) => v && fn(v));
-  // Priority 1: Explicit SP2D date
-  let idx = match((v) => v.includes('sp2d') && (v.includes('tgl') || v.includes('tanggal')));
-  if (idx >= 0) return idx + 1;
-  // Priority 2: Settlement / cash / payment / transaction date
-  idx = match(
+  // Priority 1: Settlement / cash / payment / transaction date (excluding transfer/sp2d already matched)
+  let idx = match(
     (v) =>
       (v.includes('tgl') || v.includes('tanggal')) &&
       (v.includes('cair') ||
         v.includes('bayar') ||
-        v.includes('transfer') ||
         v.includes('transaksi') ||
         v.includes('buku') ||
         v.includes('realisasi') ||
         v.includes('bukti')),
   );
   if (idx >= 0) return idx + 1;
-  // Priority 3: Generic date columns, excluding administrative doc dates (DPA/SPD/SK/Kontrak/SPP/SPM)
+  // Priority 2: Generic date columns, excluding administrative doc dates (DPA/SPD/SK/Kontrak/SPP/SPM/Simpan/Lahir/Cetak)
   idx = match(
     (v) =>
       (v.includes('tanggal') || v === 'tgl' || v === 'date') &&
@@ -202,13 +223,37 @@ function pickDateColumn(vals: string[]): number {
       !v.includes('kontrak') &&
       !v.includes('spp') &&
       !v.includes('spm') &&
+      !v.includes('simpan') &&
       !v.includes('lahir') &&
       !v.includes('cetak') &&
       !v.includes('sk'),
   );
   if (idx >= 0) return idx + 1;
-  // Priority 4: Any remaining date column
-  idx = match((v) => HEADER_MATCHERS.tanggalSp2d(v));
+  return -1;
+}
+
+function pickNilaiColumn(vals: string[]): number {
+  const match = (fn: (v: string) => boolean) => vals.findIndex((v) => v && fn(v));
+  // Explicit priority for SIPD headers: Nilai Realisasi > Realisasi > Pagu > Nilai SP2D > generic
+  let idx = match((v) => v === 'nilairealisasi');
+  if (idx >= 0) return idx + 1;
+  idx = match((v) => v.includes('nilairealisasi'));
+  if (idx >= 0) return idx + 1;
+  idx = match((v) => v === 'pagu' || v.includes('nilaipagu'));
+  if (idx >= 0) return idx + 1;
+  idx = match((v) => v.includes('nilaisp2d'));
+  if (idx >= 0) return idx + 1;
+  idx = match((v) => v.includes('nominal') || v.includes('jumlah') || (v.includes('nilai') && !v.includes('setoran') && !v.includes('spd')));
+  if (idx >= 0) return idx + 1;
+  idx = match((v) => HEADER_MATCHERS.nilai(v));
+  return idx >= 0 ? idx + 1 : -1;
+}
+
+function pickUraianColumn(vals: string[]): number {
+  const match = (fn: (v: string) => boolean) => vals.findIndex((v) => v && fn(v));
+  let idx = match((v) => v === 'keterangandokumen' || v.includes('keterangandokumen'));
+  if (idx >= 0) return idx + 1;
+  idx = match((v) => HEADER_MATCHERS.uraian(v));
   return idx >= 0 ? idx + 1 : -1;
 }
 
@@ -230,8 +275,16 @@ function detectHeader(ws: ExcelJS.Worksheet, mm: Map<string, string>, maxScan = 
     const found: Partial<Record<HeaderKey, number>> = {};
     let score = 0;
     (Object.keys(HEADER_MATCHERS) as HeaderKey[]).forEach((k) => {
-      if (k === 'tanggalSp2d') {
-        const col = pickDateColumn(vals);
+      if (k === 'nilai') {
+        const col = pickNilaiColumn(vals);
+        if (col > 0) {
+          found[k] = col;
+          score++;
+        }
+        return;
+      }
+      if (k === 'uraian') {
+        const col = pickUraianColumn(vals);
         if (col > 0) {
           found[k] = col;
           score++;
@@ -245,11 +298,17 @@ function detectHeader(ws: ExcelJS.Worksheet, mm: Map<string, string>, maxScan = 
       }
     });
 
+    const fallbackCol = pickFallbackDateColumn(vals);
+    const fallbackDateCol = fallbackCol > 0 ? fallbackCol : undefined;
+    if (fallbackDateCol && !found.tanggalTransfer && !found.tanggalSp2d) {
+      score++;
+    }
+
     const hasSub = !!(found.kodeSubKeg || found.namaSubKeg);
     const hasAkun = !!(found.kodeAkun || found.namaAkun);
     const hasOpd = !!(found.kodeOpd || found.kodeUnit || found.namaOpd);
     if (!hasSub || !hasAkun || !hasOpd) continue;
-    if (!best || score > best.score) best = { row: r, cols: found, score };
+    if (!best || score > best.score) best = { row: r, cols: found, fallbackDateCol, score };
   }
   return best;
 }
@@ -319,6 +378,10 @@ export async function parseDpaExcel(
     const pagu = c.nilai ? toNum(cv(ws, r, c.nilai, mm)) : 0;
 
     if (!sd) continue;
+    // Skip Excel summary rows (e.g. "Jumlah", "Total", "Grand Total")
+    if (isSummaryText(kOpd) || isSummaryText(nOpd) || isSummaryText(kSub) || isSummaryText(kAk) || isSummaryText(sd)) {
+      continue;
+    }
     const effectiveOpdCode = kOpd || sanitizeDocId(nOpd || 'UMUM', LIMITS.kodeOpd);
     const dedupKey = `${tahun}|${cleanCode(effectiveOpdCode)}|${cleanCode(kSub)}|${cleanCode(kAk)}|${cleanName(sd)}`;
     const id = sanitizeDocId(`dpa_${hashKey(dedupKey)}`, LIMITS.docId);
@@ -377,6 +440,9 @@ export interface ParsedRealisasiRow {
   id: string;
   noSp2d: string;
   tanggalSp2d: string;
+  tanggalTransfer: string;
+  noSpm: string;
+  tanggalSpm: string;
   bulan: MonthName;
   bulanIndex: number;
   tahun: number;
@@ -552,10 +618,14 @@ export async function parseRealisasiExcel(
     kAk: string;
     nAk: string;
     rawSp2d: string;
+    rawNoSpm: string;
+    tanggalSp2dIso: string;
+    tanggalTransferIso: string;
+    tanggalSpmIso: string;
     rawDateStr: string;
     uraian: string;
     nilaiRealisasi: number;
-    parsedDate: { iso: string; bulan: MonthName; bulanIndex: number; tahun: number } | null;
+    parsedMonthDate: { iso: string; bulan: MonthName; bulanIndex: number; tahun: number } | null;
   }
 
   const drafts: DraftRow[] = [];
@@ -579,15 +649,31 @@ export async function parseRealisasiExcel(
     if (!hdr) continue;
     const c = hdr.cols;
     if (c.noSp2d) hasNoSp2dCol = true;
-    let dateOrder: 'DMY' | 'MDY' = 'DMY';
-    if (c.tanggalSp2d) {
+
+    // Priority for determining transaction month: Tanggal Transfer > Tanggal SP2D > fallback date
+    const primaryDateCol = c.tanggalTransfer || c.tanggalSp2d || hdr.fallbackDateCol || null;
+    let transferOrder: 'DMY' | 'MDY' = 'DMY';
+    let sp2dDateOrder: 'DMY' | 'MDY' = 'DMY';
+    let spmDateOrder: 'DMY' | 'MDY' = 'DMY';
+    let fallbackDateOrder: 'DMY' | 'MDY' = 'DMY';
+
+    if (c.tanggalTransfer) transferOrder = detectDateOrder(ws, mm, hdr.row + 1, c.tanggalTransfer);
+    if (c.tanggalSp2d) sp2dDateOrder = detectDateOrder(ws, mm, hdr.row + 1, c.tanggalSp2d);
+    if (c.tanggalSpm) spmDateOrder = detectDateOrder(ws, mm, hdr.row + 1, c.tanggalSpm);
+    if (hdr.fallbackDateCol) fallbackDateOrder = detectDateOrder(ws, mm, hdr.row + 1, hdr.fallbackDateCol);
+
+    if (primaryDateCol) {
       hasDateCol = true;
       if (!detectedDateColName) {
-        detectedDateColName = toStr(cv(ws, hdr.row, c.tanggalSp2d, mm)) || `Kolom ${c.tanggalSp2d}`;
+        detectedDateColName = toStr(cv(ws, hdr.row, primaryDateCol, mm)) || `Kolom ${primaryDateCol}`;
       }
-      dateOrder = detectDateOrder(ws, mm, hdr.row + 1, c.tanggalSp2d);
-      detectedDateOrder = dateOrder;
+      detectedDateOrder = c.tanggalTransfer
+        ? transferOrder
+        : c.tanggalSp2d
+          ? sp2dDateOrder
+          : fallbackDateOrder;
     }
+
     const opdCol = c.kodeOpd || c.kodeUnit || null;
 
     for (let r = hdr.row + 1; r <= ws.rowCount; r++) {
@@ -599,14 +685,25 @@ export async function parseRealisasiExcel(
       const nAk = clampStr(c.namaAkun ? toStr(cv(ws, r, c.namaAkun, mm)) : '', LIMITS.namaAkun);
 
       if ((!kSub && !nSub) || (!kAk && !nAk)) continue;
+      if (isSummaryText(kOpd) || isSummaryText(nOpd) || isSummaryText(kSub) || isSummaryText(kAk)) continue;
       seq++;
 
-      const rawDateVal = c.tanggalSp2d ? cv(ws, r, c.tanggalSp2d, mm) : null;
-      const parsedDate = c.tanggalSp2d ? parseExcelDate(rawDateVal, fallbackTahun, dateOrder) : null;
-      if (parsedDate) {
-        if (!firstValidDate) firstValidDate = parsedDate;
+      const rawTransferVal = c.tanggalTransfer ? cv(ws, r, c.tanggalTransfer, mm) : null;
+      const rawSp2dDateVal = c.tanggalSp2d ? cv(ws, r, c.tanggalSp2d, mm) : null;
+      const rawSpmDateVal = c.tanggalSpm ? cv(ws, r, c.tanggalSpm, mm) : null;
+      const rawFallbackDateVal = hdr.fallbackDateCol ? cv(ws, r, hdr.fallbackDateCol, mm) : null;
+
+      const parsedTransfer = c.tanggalTransfer ? parseExcelDate(rawTransferVal, fallbackTahun, transferOrder) : null;
+      const parsedSp2dDate = c.tanggalSp2d ? parseExcelDate(rawSp2dDateVal, fallbackTahun, sp2dDateOrder) : null;
+      const parsedSpmDate = c.tanggalSpm ? parseExcelDate(rawSpmDateVal, fallbackTahun, spmDateOrder) : null;
+      const parsedFallbackDate = hdr.fallbackDateCol ? parseExcelDate(rawFallbackDateVal, fallbackTahun, fallbackDateOrder) : null;
+
+      // Month determinant: Tanggal Transfer FIRST, fallback to Tanggal SP2D, then generic date
+      const parsedMonthDate = parsedTransfer || parsedSp2dDate || parsedFallbackDate;
+      if (parsedMonthDate) {
+        if (!firstValidDate) firstValidDate = parsedMonthDate;
         if (sampleDates.length < 3) {
-          sampleDates.push(`${parsedDate.iso} (${parsedDate.bulan})`);
+          sampleDates.push(`${parsedMonthDate.iso} (${parsedMonthDate.bulan})`);
         }
       }
 
@@ -619,10 +716,14 @@ export async function parseRealisasiExcel(
         kAk,
         nAk,
         rawSp2d: c.noSp2d ? toStr(cv(ws, r, c.noSp2d, mm)) : '',
-        rawDateStr: c.tanggalSp2d ? toStr(rawDateVal) : '',
+        rawNoSpm: clampStr(c.noSpm ? toStr(cv(ws, r, c.noSpm, mm)) : '', LIMITS.noSpm),
+        tanggalSp2dIso: clampStr(parsedSp2dDate?.iso || (rawSp2dDateVal != null ? toStr(rawSp2dDateVal) : ''), LIMITS.tanggalSp2d),
+        tanggalTransferIso: clampStr(parsedTransfer?.iso || (rawTransferVal != null ? toStr(rawTransferVal) : ''), LIMITS.tanggalTransfer),
+        tanggalSpmIso: clampStr(parsedSpmDate?.iso || (rawSpmDateVal != null ? toStr(rawSpmDateVal) : ''), LIMITS.tanggalSpm),
+        rawDateStr: parsedMonthDate?.iso || (rawTransferVal != null ? toStr(rawTransferVal) : rawSp2dDateVal != null ? toStr(rawSp2dDateVal) : ''),
         uraian: clampStr(c.uraian ? toStr(cv(ws, r, c.uraian, mm)) : '', LIMITS.uraian),
         nilaiRealisasi: c.nilai ? toNum(cv(ws, r, c.nilai, mm)) : 0,
-        parsedDate,
+        parsedMonthDate,
       });
     }
   }
@@ -631,7 +732,7 @@ export async function parseRealisasiExcel(
     throw new Error('Tidak ada baris realisasi yang terbaca. Pastikan file memiliki kolom OPD, Sub Kegiatan, dan Akun/Rekening.');
   }
   if (!hasDateCol) {
-    throw new Error('Kolom Tanggal SP2D / Tanggal tidak ditemukan di file Excel. Pastikan file memiliki kolom tanggal agar bulan terdeteksi otomatis.');
+    throw new Error('Kolom Tanggal Transfer / Tanggal SP2D tidak ditemukan di file Excel. Pastikan file memiliki kolom tanggal agar bulan terdeteksi otomatis.');
   }
   if (!firstValidDate) {
     throw new Error(
@@ -642,33 +743,47 @@ export async function parseRealisasiExcel(
   const rows: ParsedRealisasiRow[] = [];
   const opdMap = new Map<string, { id: string; kodeOpd: string; namaOpd: string }>();
   const monthCountMap = new Map<string, number>();
+  const occurrenceMap = new Map<string, number>();
   let emptyDateRows = 0;
   let lastValidDate = firstValidDate;
 
   for (const d of drafts) {
-    if (d.parsedDate) {
-      lastValidDate = d.parsedDate;
+    if (d.parsedMonthDate) {
+      lastValidDate = d.parsedMonthDate;
     } else {
       emptyDateRows++;
     }
-    const effectiveDate = d.parsedDate || lastValidDate;
+    const effectiveDate = d.parsedMonthDate || lastValidDate;
     const monthKey = `${effectiveDate.bulan} ${effectiveDate.tahun}`;
     monthCountMap.set(monthKey, (monthCountMap.get(monthKey) || 0) + 1);
 
     const effectiveOpdCode = d.kOpd || sanitizeDocId(d.nOpd || 'UMUM', LIMITS.kodeOpd);
+    const roundedNilai = Math.round(Number.isFinite(d.nilaiRealisasi) ? d.nilaiRealisasi : 0);
+    const tanggalSp2d = d.tanggalSp2dIso || clampStr(d.rawDateStr, LIMITS.tanggalSp2d);
+    const hasSp2d = !!d.rawSp2d;
+
+    const baseKey = hasSp2d
+      ? `${effectiveDate.tahun}|${effectiveDate.bulanIndex}|${cleanCode(d.rawSp2d)}|${cleanCode(effectiveOpdCode)}|${cleanCode(d.kSub)}|${cleanCode(d.kAk)}|${roundedNilai}`
+      : `${effectiveDate.tahun}|${effectiveDate.bulanIndex}|${tanggalSp2d}|${cleanCode(effectiveOpdCode)}|${cleanCode(d.kSub)}|${cleanCode(d.kAk)}|${cleanName(d.uraian)}|${roundedNilai}`;
+
+    const occ = (occurrenceMap.get(baseKey) || 0) + 1;
+    occurrenceMap.set(baseKey, occ);
+
+    const rowHash = hashKey(`${baseKey}|#${occ}`);
     const noSp2d = clampStr(
-      d.rawSp2d || `AUTO-${String(effectiveDate.bulanIndex).padStart(2, '0')}-${effectiveDate.tahun}-${String(d.seq).padStart(4, '0')}`,
+      hasSp2d
+        ? d.rawSp2d
+        : `AUTO-${String(effectiveDate.bulanIndex).padStart(2, '0')}-${effectiveDate.tahun}-${rowHash.slice(0, 6).toUpperCase()}`,
       LIMITS.noSp2d,
-    );
-    const tanggalSp2d = clampStr(d.parsedDate?.iso || d.rawDateStr, LIMITS.tanggalSp2d);
-    const rowHash = hashKey(
-      `${effectiveDate.tahun}|${effectiveDate.bulanIndex}|${cleanCode(noSp2d)}|${cleanCode(effectiveOpdCode)}|${cleanCode(d.kSub)}|${cleanCode(d.kAk)}|${d.seq}`,
     );
 
     rows.push({
       id: sanitizeDocId(`rl_${effectiveDate.tahun}${String(effectiveDate.bulanIndex).padStart(2, '0')}_${rowHash}`, LIMITS.docId),
       noSp2d,
       tanggalSp2d,
+      tanggalTransfer: d.tanggalTransferIso,
+      noSpm: d.rawNoSpm,
+      tanggalSpm: d.tanggalSpmIso,
       bulan: effectiveDate.bulan,
       bulanIndex: effectiveDate.bulanIndex,
       tahun: effectiveDate.tahun,
@@ -733,26 +848,26 @@ export async function exportLaporanGabungan4Versi(
   const ws = wb.addWorksheet('Laporan Tahunan');
 
   const headers = [
-    'No',
-    'No SP2D',
+    'No.',
+    'Nomor SP2D',
     'Tanggal SP2D',
     'Bulan',
     'Tahun',
-    'Kode OPD',
-    'Nama OPD',
+    'Kode Perangkat Daerah',
+    'Nama Perangkat Daerah',
     'Kode Sub Kegiatan',
     'Nama Sub Kegiatan',
     'Kode Akun',
     'Nama Akun',
     'Uraian',
     'Nilai Realisasi',
-    'DPA (Pembanding)',
-    'Sumber Dana OPD',
-    'Sumber Dana Perbend',
-    'Sumber Dana Kasda',
-    'Status Rekon',
-    'Kunci SP2D',
-    'Catatan Rekon',
+    'Data DPA (Pembanding)',
+    'Sumber Dana Perangkat Daerah',
+    'Sumber Dana Perbendaharaan',
+    'Sumber Dana Kas Daerah',
+    'Status Rekonsiliasi',
+    'Status Kunci SP2D',
+    'Catatan Rekonsiliasi',
     'Kolom U',
     'Kolom V',
     'Kolom W',
@@ -796,7 +911,7 @@ export async function exportLaporanGabungan4Versi(
       '',
       '',
       '',
-      r.sumberDanaFinal || (r.statusRekon === 'PERLU_REKON' ? 'PERLU REKON' : 'BELUM FINAL'),
+      r.sumberDanaFinal || (r.statusRekon === 'PERLU_REKON' ? 'PERLU REKONSILIASI' : 'BELUM FINAL'),
       r.bulan,
     ]);
     row.getCell(13).numFmt = '#,##0';
@@ -807,7 +922,7 @@ export async function exportLaporanGabungan4Versi(
     }
   });
 
-  const widths = [6, 24, 14, 12, 8, 16, 28, 20, 32, 18, 30, 30, 18, 26, 24, 24, 24, 16, 12, 26, 8, 8, 8, 8, 8, 8, 8, 28, 14];
+  const widths = [6, 24, 14, 12, 8, 20, 30, 20, 32, 18, 30, 30, 18, 26, 26, 26, 26, 18, 16, 26, 8, 8, 8, 8, 8, 8, 8, 28, 14];
   widths.forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
@@ -826,21 +941,26 @@ export async function exportPerbandinganVersi(rows: RealisasiItem[], title = 'Pe
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Perbandingan Versi');
   const headers = [
-    'No',
-    'No SP2D',
+    'No.',
+    'Nomor SP2D',
+    'Tanggal SP2D',
+    'Tanggal Transfer',
+    'Nomor SPM',
+    'Tanggal SPM',
     'Bulan',
-    'Kode OPD',
-    'Nama OPD',
+    'Kode Perangkat Daerah',
+    'Nama Perangkat Daerah',
     'Sub Kegiatan',
     'Akun / Rekening',
+    'Keterangan Dokumen',
     'Nilai Realisasi',
-    'DPA Pembanding',
-    'Versi OPD',
-    'Versi Perbend',
-    'Versi Kasda',
-    'Versi Final',
-    'Status',
-    'Selisih Dgn DPA',
+    'Data DPA Pembanding',
+    'Versi Perangkat Daerah',
+    'Versi Perbendaharaan',
+    'Versi Kas Daerah',
+    'Keputusan Final',
+    'Status Rekonsiliasi',
+    'Kesesuaian dengan DPA',
   ];
   styleHeaderRow(ws.addRow(headers), headers.length);
 
@@ -854,11 +974,16 @@ export async function exportPerbandinganVersi(rows: RealisasiItem[], title = 'Pe
     const row = ws.addRow([
       idx + 1,
       r.noSp2d,
+      r.tanggalSp2d || '-',
+      r.tanggalTransfer || '-',
+      r.noSpm || '-',
+      r.tanggalSpm || '-',
       r.bulan,
       r.kodeOpd,
       r.namaOpd,
       `${r.kodeSubKeg} ${r.namaSubKeg}`.trim(),
       `${r.kodeAkun} ${r.namaAkun}`.trim(),
+      r.uraian || '-',
       r.nilaiRealisasi,
       r.dpaSumberDana || '-',
       r.sumberDanaOpd || '-',
@@ -868,10 +993,10 @@ export async function exportPerbandinganVersi(rows: RealisasiItem[], title = 'Pe
       STATUS_LABELS[r.statusRekon],
       selisihDpa,
     ]);
-    row.getCell(8).numFmt = '#,##0';
+    row.getCell(13).numFmt = '#,##0';
   });
 
-  [6, 24, 12, 16, 28, 34, 32, 18, 24, 24, 24, 24, 24, 16, 18].forEach((w, i) => {
+  [6, 24, 14, 14, 24, 14, 12, 20, 30, 34, 32, 34, 18, 24, 26, 26, 26, 26, 18, 20].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
 
@@ -881,7 +1006,7 @@ export async function exportPerbandinganVersi(rows: RealisasiItem[], title = 'Pe
 
 export async function exportRekapSumberDana(rows: RealisasiItem[]): Promise<void> {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Rekap per Sumber Dana');
+  const ws = wb.addWorksheet('Rekapitulasi Sumber Dana');
   const map = new Map<string, { count: number; total: number; finalCount: number; rekonCount: number }>();
 
   for (const r of rows) {
@@ -894,7 +1019,7 @@ export async function exportRekapSumberDana(rows: RealisasiItem[]): Promise<void
     map.set(key, cur);
   }
 
-  const headers = ['No', 'Sumber Dana Final', 'Jumlah Baris', 'Total Nilai Realisasi', 'Sudah Final', 'Perlu Rekon'];
+  const headers = ['No.', 'Sumber Dana Final', 'Jumlah Baris', 'Total Nilai Realisasi', 'Sudah Final', 'Perlu Rekonsiliasi'];
   styleHeaderRow(ws.addRow(headers), headers.length);
 
   Array.from(map.entries())
@@ -904,17 +1029,191 @@ export async function exportRekapSumberDana(rows: RealisasiItem[]): Promise<void
       row.getCell(4).numFmt = '#,##0';
     });
 
-  [6, 36, 14, 22, 14, 14].forEach((w, i) => {
+  [6, 36, 14, 22, 14, 18].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
 
   const buf = await wb.xlsx.writeBuffer();
-  triggerDownload(buf, 'Rekap_Sumber_Dana_Final.xlsx');
+  triggerDownload(buf, 'Rekapitulasi_Sumber_Dana_Final.xlsx');
+}
+
+export interface SumberDanaMultiVersiRow {
+  sumberDana: string;
+  paguDpa: number;
+  dpaRows: number;
+  opdCount: number;
+  opdNilai: number;
+  perbendCount: number;
+  perbendNilai: number;
+  kasdaCount: number;
+  kasdaNilai: number;
+  finalCount: number;
+  finalNilai: number;
+}
+
+export function buildSumberDanaMultiVersiSummary(
+  realisasiRows: RealisasiItem[],
+  dpaItems: DpaItem[],
+): SumberDanaMultiVersiRow[] {
+  const UNASSIGNED = '(Belum Diisi)';
+  const map = new Map<string, SumberDanaMultiVersiRow>();
+  const ensure = (sd: string): SumberDanaMultiVersiRow => {
+    const key = sd || UNASSIGNED;
+    let cur = map.get(key);
+    if (!cur) {
+      cur = {
+        sumberDana: key,
+        paguDpa: 0,
+        dpaRows: 0,
+        opdCount: 0,
+        opdNilai: 0,
+        perbendCount: 0,
+        perbendNilai: 0,
+        kasdaCount: 0,
+        kasdaNilai: 0,
+        finalCount: 0,
+        finalNilai: 0,
+      };
+      map.set(key, cur);
+    }
+    return cur;
+  };
+
+  for (const d of dpaItems) {
+    if (!d.sumberDana) continue;
+    const cur = ensure(d.sumberDana);
+    cur.paguDpa += Number(d.pagu) || 0;
+    cur.dpaRows++;
+  }
+
+  for (const r of realisasiRows) {
+    const val = Number(r.nilaiRealisasi) || 0;
+    const opdBucket = ensure(r.sumberDanaOpd || UNASSIGNED);
+    opdBucket.opdCount++;
+    opdBucket.opdNilai += val;
+
+    const prbBucket = ensure(r.sumberDanaPerbend || UNASSIGNED);
+    prbBucket.perbendCount++;
+    prbBucket.perbendNilai += val;
+
+    const ksdBucket = ensure(r.sumberDanaKasda || UNASSIGNED);
+    ksdBucket.kasdaCount++;
+    ksdBucket.kasdaNilai += val;
+
+    const finBucket = ensure(r.sumberDanaFinal || UNASSIGNED);
+    finBucket.finalCount++;
+    finBucket.finalNilai += val;
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.sumberDana === UNASSIGNED) return 1;
+    if (b.sumberDana === UNASSIGNED) return -1;
+    const aMax = Math.max(a.finalNilai, a.opdNilai, a.perbendNilai, a.kasdaNilai, a.paguDpa);
+    const bMax = Math.max(b.finalNilai, b.opdNilai, b.perbendNilai, b.kasdaNilai, b.paguDpa);
+    return bMax - aMax || a.sumberDana.localeCompare(b.sumberDana);
+  });
+}
+
+export async function exportRekapSumberDanaSemuaVersi(
+  realisasiRows: RealisasiItem[],
+  dpaItems: DpaItem[],
+  filenamePrefix = 'Rekapitulasi_Sumber_Dana_Semua_Versi',
+): Promise<void> {
+  const summary = buildSumberDanaMultiVersiSummary(realisasiRows, dpaItems);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Sumber Dana Semua Versi');
+  ws.pageSetup = { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+
+  const headers = [
+    'No.',
+    'Sumber Dana',
+    'Pagu DPA (Rp)',
+    'Baris Perangkat Daerah',
+    'Realisasi Versi Perangkat Daerah (Rp)',
+    'Baris Perbendaharaan',
+    'Realisasi Versi Perbendaharaan (Rp)',
+    'Baris Kas Daerah',
+    'Realisasi Versi Kas Daerah (Rp)',
+    'Baris Final',
+    'Realisasi Keputusan Final (Rp)',
+  ];
+  styleHeaderRow(ws.addRow(headers), headers.length);
+
+  let totDpa = 0;
+  let totOpdCount = 0;
+  let totOpd = 0;
+  let totPrbCount = 0;
+  let totPrb = 0;
+  let totKsdCount = 0;
+  let totKsd = 0;
+  let totFinCount = 0;
+  let totFin = 0;
+
+  summary.forEach((s, idx) => {
+    totDpa += s.paguDpa;
+    totOpdCount += s.opdCount;
+    totOpd += s.opdNilai;
+    totPrbCount += s.perbendCount;
+    totPrb += s.perbendNilai;
+    totKsdCount += s.kasdaCount;
+    totKsd += s.kasdaNilai;
+    totFinCount += s.finalCount;
+    totFin += s.finalNilai;
+
+    const row = ws.addRow([
+      idx + 1,
+      s.sumberDana,
+      s.paguDpa,
+      s.opdCount,
+      s.opdNilai,
+      s.perbendCount,
+      s.perbendNilai,
+      s.kasdaCount,
+      s.kasdaNilai,
+      s.finalCount,
+      s.finalNilai,
+    ]);
+    [3, 5, 7, 9, 11].forEach((c) => {
+      row.getCell(c).numFmt = '#,##0';
+    });
+    [4, 6, 8, 10].forEach((c) => {
+      row.getCell(c).numFmt = '#,##0';
+    });
+  });
+
+  const totalRow = ws.addRow([
+    '',
+    'JUMLAH TOTAL',
+    totDpa,
+    totOpdCount,
+    totOpd,
+    totPrbCount,
+    totPrb,
+    totKsdCount,
+    totKsd,
+    totFinCount,
+    totFin,
+  ]);
+  for (let c = 1; c <= headers.length; c++) {
+    const cell = totalRow.getCell(c);
+    cell.font = { bold: true, name: 'Calibri', size: 10 };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  }
+  [3, 4, 5, 6, 7, 8, 9, 10, 11].forEach((c) => {
+    totalRow.getCell(c).numFmt = '#,##0';
+  });
+
+  [6, 38, 22, 12, 22, 12, 24, 12, 22, 12, 24].forEach((w, i) => {
+    ws.getColumn(i + 1).width = w;
+  });
+
+  const buf = await wb.xlsx.writeBuffer();
+  triggerDownload(buf, `${filenamePrefix}.xlsx`);
 }
 
 export async function exportRekapPerOpd(rows: RealisasiItem[]): Promise<void> {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Rekap per OPD');
+  const ws = wb.addWorksheet('Rekapitulasi Perangkat Daerah');
   const map = new Map<
     string,
     { namaOpd: string; total: number; baris: number; opd: number; perbend: number; kasda: number; perluRekon: number; final: number }
@@ -942,17 +1241,17 @@ export async function exportRekapPerOpd(rows: RealisasiItem[]): Promise<void> {
   }
 
   const headers = [
-    'No',
-    'Kode OPD',
-    'Nama OPD',
+    'No.',
+    'Kode Perangkat Daerah',
+    'Nama Perangkat Daerah',
     'Jumlah Baris',
     'Total Realisasi',
-    'Terisi OPD',
-    'Terisi Perbend',
-    'Terisi Kasda',
-    'Perlu Rekon',
+    'Terisi Perangkat Daerah',
+    'Terisi Perbendaharaan',
+    'Terisi Kas Daerah',
+    'Perlu Rekonsiliasi',
     'Sudah Final',
-    '% Final',
+    'Persentase Final',
   ];
   styleHeaderRow(ws.addRow(headers), headers.length);
 
@@ -977,72 +1276,233 @@ export async function exportRekapPerOpd(rows: RealisasiItem[]): Promise<void> {
       row.getCell(11).numFmt = '0.0%';
     });
 
-  [6, 18, 34, 14, 20, 12, 14, 12, 12, 12, 10].forEach((w, i) => {
+  [6, 22, 34, 14, 20, 20, 20, 18, 18, 14, 16].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
 
   const buf = await wb.xlsx.writeBuffer();
-  triggerDownload(buf, 'Rekap_Realisasi_Per_OPD.xlsx');
+  triggerDownload(buf, 'Rekapitulasi_Realisasi_Per_Perangkat_Daerah.xlsx');
 }
 
 export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Promise<void> {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('BA Rekon');
-
-  ws.addRow(['BERITA ACARA REKONSILIASI SUMBER DANA REALISASI APBD']).font = { bold: true, size: 14 };
-  ws.addRow([`Nomor: ${ba.nomorBa}`]).font = { bold: true, size: 11 };
-  ws.addRow([`Tanggal: ${ba.tanggalBa}   |   Bulan: ${ba.bulan}   |   Tahun: ${ba.tahun}`]);
-  ws.addRow([`OPD/SKPD: ${ba.kodeOpd ? `${ba.kodeOpd} - ${ba.namaOpd}` : 'Semua OPD / Lintas SKPD'}`]);
-  ws.addRow([
-    `Total Baris: ${ba.jumlahBaris}   |   Sama Otomatis: ${ba.jumlahSamaOtomatis}   |   Selisih Rekon: ${ba.jumlahSelisih}`,
-  ]);
-  ws.addRow([`Catatan: ${ba.catatan || '-'}`]);
-  ws.addRow([]);
+  const ws = wb.addWorksheet('Berita Acara Rekonsiliasi');
+  ws.pageSetup = { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
 
   const headers = [
-    'No',
-    'No SP2D',
+    'No.',
+    'Nomor SP2D',
+    'Tanggal SP2D',
+    'Tanggal Transfer',
     'Bulan',
-    'OPD',
+    'Perangkat Daerah (SKPD / OPD)',
     'Sub Kegiatan',
     'Akun / Rekening',
+    'Keterangan Dokumen',
     'Nilai Realisasi',
-    'DPA Pembanding',
-    'Versi OPD',
-    'Versi Perbend',
-    'Versi Kasda',
+    'Data DPA Pembanding',
+    'Versi Perangkat Daerah',
+    'Versi Perbendaharaan',
+    'Versi Kas Daerah',
     'Keputusan Final',
-    'Status',
-    'Alasan / Dasar Rekon',
+    'Status Rekonsiliasi',
+    'Alasan / Dasar Rekonsiliasi',
   ];
-  styleHeaderRow(ws.addRow(headers), headers.length);
 
+  const colCount = headers.length;
+  const rTitle = ws.addRow(['BERITA ACARA REKONSILIASI SUMBER DANA REALISASI APBD']);
+  rTitle.font = { bold: true, size: 14, name: 'Calibri' };
+  ws.mergeCells(1, 1, 1, colCount);
+  rTitle.alignment = { horizontal: 'center', vertical: 'middle' };
+  rTitle.height = 24;
+
+  const rSub = ws.addRow([`Nomor: ${ba.nomorBa}`]);
+  rSub.font = { bold: true, size: 11, name: 'Calibri' };
+  ws.mergeCells(2, 1, 2, colCount);
+  rSub.alignment = { horizontal: 'center', vertical: 'middle' };
+
+  const rMeta1 = ws.addRow([`Tanggal Berita Acara: ${ba.tanggalBa}   |   Bulan: ${ba.bulan}   |   Tahun: ${ba.tahun}`]);
+  ws.mergeCells(3, 1, 3, colCount);
+  rMeta1.alignment = { horizontal: 'center' };
+
+  const rMeta2 = ws.addRow([`Perangkat Daerah: ${ba.kodeOpd ? `${ba.kodeOpd} - ${ba.namaOpd}` : 'Semua Perangkat Daerah / Lintas SKPD'}`]);
+  ws.mergeCells(4, 1, 4, colCount);
+  rMeta2.alignment = { horizontal: 'center' };
+
+  const rMeta3 = ws.addRow([
+    `Total Baris: ${ba.jumlahBaris}   |   Sama Otomatis: ${ba.jumlahSamaOtomatis}   |   Selisih Rekonsiliasi: ${ba.jumlahSelisih}`,
+  ]);
+  ws.mergeCells(5, 1, 5, colCount);
+  rMeta3.alignment = { horizontal: 'center' };
+
+  const rNote = ws.addRow([`Catatan: ${ba.catatan || '-'}`]);
+  ws.mergeCells(6, 1, 6, colCount);
+  ws.addRow([]);
+
+  styleHeaderRow(ws.addRow(headers), colCount);
+
+  let totalNilai = 0;
   items.forEach((it, idx) => {
+    const val = Number(it.nilaiRealisasi) || 0;
+    totalNilai += val;
     const row = ws.addRow([
       idx + 1,
       it.noSp2d,
+      it.tanggalSp2d || '-',
+      it.tanggalTransfer || '-',
       it.bulan,
       it.namaOpd || it.kodeOpd,
       `${it.kodeSubKeg} ${it.namaSubKeg}`.trim(),
       `${it.kodeAkun} ${it.namaAkun}`.trim(),
-      it.nilaiRealisasi,
+      it.uraian || '-',
+      val,
       it.dpaSumberDana || '-',
       it.sumberDanaOpd || '-',
       it.sumberDanaPerbend || '-',
       it.sumberDanaKasda || '-',
       it.sumberDanaFinal || '-',
-      it.statusRekon,
+      STATUS_LABELS[it.statusRekon as keyof typeof STATUS_LABELS] || it.statusRekon,
       it.alasanRekon || '-',
     ]);
-    row.getCell(7).numFmt = '#,##0';
+    row.getCell(10).numFmt = '#,##0';
+    for (let c = 1; c <= colCount; c++) {
+      const cell = row.getCell(c);
+      cell.font = { name: 'Calibri', size: 10, bold: c === 15 };
+      cell.alignment = { vertical: 'top', horizontal: c === 1 ? 'center' : c === 10 ? 'right' : 'left', wrapText: true };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      };
+    }
   });
 
-  ws.addRow([]);
-  ws.addRow(['Penandatangan:', '', '', '', '', '', '', '', '', '', '', '', '', '']).font = { bold: true };
-  ws.addRow(['OPD/SKPD', ba.penandatanganOpd || '________________', '', 'Perbendaharaan', ba.penandatanganPerbend || '________________']);
-  ws.addRow(['Kasda', ba.penandatanganKasda || '________________', '', 'Admin / Pimpinan', ba.penandatanganAdmin || '________________']);
+  // Total row
+  const totalRow = ws.addRow([
+    'JUMLAH TOTAL REALISASI',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    totalNilai || Number(ba.totalNilai) || 0,
+    `${items.length} transaksi telah direkonsiliasi final`,
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+  ]);
+  ws.mergeCells(totalRow.number, 1, totalRow.number, 9);
+  ws.mergeCells(totalRow.number, 11, totalRow.number, colCount);
+  totalRow.height = 22;
+  for (let c = 1; c <= colCount; c++) {
+    const cell = totalRow.getCell(c);
+    cell.font = { bold: true, name: 'Calibri', size: 10 };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: c <= 9 ? 'right' : c === 10 ? 'right' : 'left',
+    };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FF475569' } },
+      bottom: { style: 'medium', color: { argb: 'FF475569' } },
+      left: { style: 'thin', color: { argb: 'FF475569' } },
+      right: { style: 'thin', color: { argb: 'FF475569' } },
+    };
+  }
+  totalRow.getCell(10).numFmt = '#,##0';
 
-  [6, 22, 12, 26, 30, 28, 18, 22, 22, 22, 22, 22, 16, 28].forEach((w, i) => {
+  ws.addRow([]);
+  ws.addRow([]);
+
+  // Structured 3-Role Signature Block (Perangkat Daerah, Perbendaharaan, Kas Daerah)
+  const signers = [
+    {
+      jabatan: ba.signers?.opd?.jabatan || 'Pejabat Perwakilan Perangkat Daerah',
+      unitKerja: ba.signers?.opd?.unitKerja || ba.namaOpd || ba.kodeOpd || 'Perangkat Daerah',
+      nama: ba.signers?.opd?.nama || ba.penandatanganOpd || '________________________',
+      pangkat: ba.signers?.opd?.pangkatGolongan || '',
+      nip: `NIP. ${ba.signers?.opd?.nip || '________________________'}`,
+      startCol: 2,
+      endCol: 5,
+    },
+    {
+      jabatan: ba.signers?.perbend?.jabatan || 'Pejabat Perbendaharaan',
+      unitKerja: ba.signers?.perbend?.unitKerja || 'Bidang Perbendaharaan',
+      nama: ba.signers?.perbend?.nama || ba.penandatanganPerbend || '________________________',
+      pangkat: ba.signers?.perbend?.pangkatGolongan || '',
+      nip: `NIP. ${ba.signers?.perbend?.nip || '________________________'}`,
+      startCol: 7,
+      endCol: 10,
+    },
+    {
+      jabatan: ba.signers?.kasda?.jabatan || 'Pejabat Kas Daerah',
+      unitKerja: ba.signers?.kasda?.unitKerja || 'Bidang Kas Daerah',
+      nama: ba.signers?.kasda?.nama || ba.penandatanganKasda || '________________________',
+      pangkat: ba.signers?.kasda?.pangkatGolongan || '',
+      nip: `NIP. ${ba.signers?.kasda?.nip || '________________________'}`,
+      startCol: 12,
+      endCol: 16,
+    },
+  ];
+
+  const hasAnyPangkat = signers.some((s) => !!s.pangkat);
+  const rJabatan = ws.addRow([]);
+  const rUnit = ws.addRow([]);
+  const rGap1 = ws.addRow([]);
+  const rGap2 = ws.addRow([]);
+  const rGap3 = ws.addRow([]);
+  rGap1.height = 18;
+  rGap2.height = 18;
+  rGap3.height = 18;
+  const rNama = ws.addRow([]);
+  const rPangkat = hasAnyPangkat ? ws.addRow([]) : null;
+  const rNip = ws.addRow([]);
+
+  for (const s of signers) {
+    ws.mergeCells(rJabatan.number, s.startCol, rJabatan.number, s.endCol);
+    const cJab = rJabatan.getCell(s.startCol);
+    cJab.value = s.jabatan;
+    cJab.font = { bold: true, name: 'Calibri', size: 10 };
+    cJab.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+
+    ws.mergeCells(rUnit.number, s.startCol, rUnit.number, s.endCol);
+    const cUnit = rUnit.getCell(s.startCol);
+    cUnit.value = s.unitKerja;
+    cUnit.font = { name: 'Calibri', size: 10 };
+    cUnit.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+
+    ws.mergeCells(rNama.number, s.startCol, rNama.number, s.endCol);
+    const cNama = rNama.getCell(s.startCol);
+    cNama.value = s.nama;
+    cNama.font = { bold: true, underline: true, name: 'Calibri', size: 10 };
+    cNama.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+
+    if (rPangkat) {
+      ws.mergeCells(rPangkat.number, s.startCol, rPangkat.number, s.endCol);
+      const cPangkat = rPangkat.getCell(s.startCol);
+      cPangkat.value = s.pangkat || '';
+      cPangkat.font = { name: 'Calibri', size: 9 };
+      cPangkat.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    }
+
+    ws.mergeCells(rNip.number, s.startCol, rNip.number, s.endCol);
+    const cNip = rNip.getCell(s.startCol);
+    cNip.value = s.nip;
+    cNip.font = { name: 'Calibri', size: 9 };
+    cNip.alignment = { horizontal: 'center', vertical: 'middle' };
+  }
+
+  rJabatan.height = 24;
+  rUnit.height = 24;
+
+  [6, 24, 14, 14, 11, 28, 34, 30, 32, 18, 22, 24, 24, 24, 24, 18, 28].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
 
@@ -1052,45 +1512,45 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
 
 export async function exportAuditTrail(logs: RiwayatLog[]): Promise<void> {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Riwayat Audit');
+  const ws = wb.addWorksheet('Riwayat Jejak Audit');
   const headers = [
-    'No',
+    'No.',
     'Waktu',
-    'No SP2D',
-    'Kode OPD',
-    'Aksi',
-    'Level Pengisian',
+    'Nomor SP2D',
+    'Kode Perangkat Daerah',
+    'Aktivitas',
+    'Tingkat Pengisian',
     'Nilai Lama',
     'Nilai Baru',
-    'Petugas',
-    'Role',
+    'Petugas Pelaksana',
+    'Peran',
     'Catatan',
   ];
   styleHeaderRow(ws.addRow(headers), headers.length);
 
   logs.forEach((l, idx) => {
-    const waktu = l.createdAt?.toDate ? l.createdAt.toDate().toLocaleString('id-ID') : '-';
+    const waktu = formatDateTimeIndo(l.createdAt);
     ws.addRow([
       idx + 1,
       waktu,
       l.noSp2d || '-',
       l.kodeOpd || '-',
-      l.aksi,
+      AKSI_LABELS[l.aksi] || l.aksi,
       l.levelPengisian,
       l.nilaiLama || '-',
       l.nilaiBaru || '-',
       l.actorName,
-      l.actorRole,
+      ROLE_LABELS[l.actorRole as UserRole] || (l.actorRole === 'sistem' ? 'Sistem Otomatis' : l.actorRole),
       l.catatan || '-',
     ]);
   });
 
-  [6, 22, 24, 16, 18, 16, 24, 24, 22, 14, 34].forEach((w, i) => {
+  [6, 22, 24, 20, 24, 18, 24, 24, 24, 20, 36].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
 
   const buf = await wb.xlsx.writeBuffer();
-  triggerDownload(buf, 'Riwayat_Audit_Rekon_APBD.xlsx');
+  triggerDownload(buf, 'Riwayat_Jejak_Audit_Rekonsiliasi_APBD.xlsx');
 }
 
 /* ================= CLASSIC 1-SHEET QUICK MAPPER ================= */
@@ -1133,6 +1593,7 @@ export async function processClassicCombined(
     const nAk = sc.namaAkun ? toStr(cv(sdWs, r, sc.namaAkun, sdMm)) : '';
     const sd = sc.sumberDana ? toStr(cv(sdWs, r, sc.sumberDana, sdMm)) : '';
     if (!sd) continue;
+    if (isSummaryText(kOpd) || isSummaryText(nOpd) || isSummaryText(kSub) || isSummaryText(kAk) || isSummaryText(sd)) continue;
     if (kOpd && kSub && kAk) addTo(byCode, `${cleanCode(kOpd)}\u0001${cleanCode(kSub)}\u0001${cleanCode(kAk)}`, sd);
     if (nOpd && nSub && nAk) addTo(byName, `${cleanName(nOpd)}\u0001${cleanName(nSub)}\u0001${cleanName(nAk)}`, sd);
   }
@@ -1181,19 +1642,20 @@ export async function processClassicCombined(
       }
 
       for (let r = hdr.row + 1; r <= ws.rowCount; r++) {
+        const kOpd = opdCol ? toStr(cv(ws, r, opdCol, mm)) : '';
+        const nOpd = c.namaOpd ? toStr(cv(ws, r, c.namaOpd, mm)) : '';
         const kSub = c.kodeSubKeg ? toStr(cv(ws, r, c.kodeSubKeg, mm)) : '';
         const nSub = c.namaSubKeg ? toStr(cv(ws, r, c.namaSubKeg, mm)) : '';
         const kAk = c.kodeAkun ? toStr(cv(ws, r, c.kodeAkun, mm)) : '';
         const nAk = c.namaAkun ? toStr(cv(ws, r, c.namaAkun, mm)) : '';
         if ((!kSub && !nSub) || (!kAk && !nAk)) continue;
+        if (isSummaryText(kOpd) || isSummaryText(nOpd) || isSummaryText(kSub) || isSummaryText(kAk)) continue;
 
         for (let col = 1; col <= srcColCount; col++) {
           const v = simplifyValue(cv(ws, r, col, mm));
           if (v !== '' && v != null) outWs.getCell(outRow, col).value = v;
         }
 
-        const kOpd = opdCol ? toStr(cv(ws, r, opdCol, mm)) : '';
-        const nOpd = c.namaOpd ? toStr(cv(ws, r, c.namaOpd, mm)) : '';
         let set = kOpd && kSub && kAk ? byCode.get(`${cleanCode(kOpd)}\u0001${cleanCode(kSub)}\u0001${cleanCode(kAk)}`) : undefined;
         if (!set && nOpd && nSub && nAk) set = byName.get(`${cleanName(nOpd)}\u0001${cleanName(nSub)}\u0001${cleanName(nAk)}`);
 

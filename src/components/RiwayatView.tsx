@@ -1,6 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { AKSI_LABELS, type RiwayatAksi, type RiwayatLog } from '../types';
+import { AKSI_LABELS, ROLE_LABELS, type RiwayatAksi, type RiwayatLog, type UserRole } from '../types';
+import { formatDateTimeIndo } from '../lib/reconcile';
+
+const LEVEL_LABELS: Record<string, string> = {
+  SP2D: 'Surat Perintah Pencairan Dana (SP2D)',
+  SUB_KEGIATAN: 'Sub Kegiatan',
+  REKENING: 'Rekening / Akun',
+  SISTEM: 'Sistem',
+};
 
 interface RiwayatViewProps {
   riwayat: RiwayatLog[];
@@ -26,9 +34,9 @@ export function RiwayatView({ riwayat }: RiwayatViewProps) {
     <div className="space-y-5">
       <div>
         <p className="text-xs font-medium text-slate-500">
-          Jejak audit permanen (tidak dapat diubah atau dihapus)
+          Jejak audit permanen yang tidak dapat diubah atau dihapus
         </p>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">Riwayat Perubahan & Rekon</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">Riwayat Perubahan dan Rekonsiliasi</h1>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
@@ -62,11 +70,11 @@ export function RiwayatView({ riwayat }: RiwayatViewProps) {
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
                 <th className="px-4 py-3 text-left font-semibold">Waktu</th>
-                <th className="px-4 py-3 text-left font-semibold">Aksi</th>
-                <th className="px-4 py-3 text-left font-semibold">Level</th>
-                <th className="px-4 py-3 text-left font-semibold">No SP2D</th>
-                <th className="px-4 py-3 text-left font-semibold">Perubahan</th>
-                <th className="px-4 py-3 text-left font-semibold">Petugas</th>
+                <th className="px-4 py-3 text-left font-semibold">Aktivitas</th>
+                <th className="px-4 py-3 text-left font-semibold">Tingkat Pengisian</th>
+                <th className="px-4 py-3 text-left font-semibold">Nomor SP2D</th>
+                <th className="px-4 py-3 text-left font-semibold">Perubahan Data</th>
+                <th className="px-4 py-3 text-left font-semibold">Petugas Pelaksana</th>
                 <th className="px-4 py-3 text-left font-semibold">Catatan</th>
               </tr>
             </thead>
@@ -79,21 +87,26 @@ export function RiwayatView({ riwayat }: RiwayatViewProps) {
                 </tr>
               ) : (
                 filtered.map((l) => {
-                  const dt = l.createdAt?.toDate ? l.createdAt.toDate().toLocaleString('id-ID') : '-';
+                  const dt = formatDateTimeIndo(l.createdAt);
+                  const roleLabel =
+                    ROLE_LABELS[l.actorRole as UserRole] ||
+                    (l.actorRole === 'sistem' ? 'Sistem Otomatis' : l.actorRole);
                   return (
                     <tr key={l.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-mono text-slate-500 whitespace-nowrap tabular-nums">{dt}</td>
                       <td className="px-4 py-3 font-semibold text-slate-900 whitespace-nowrap">
                         {AKSI_LABELS[l.aksi] || l.aksi}
                       </td>
-                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{l.levelPengisian}</td>
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                        {LEVEL_LABELS[l.levelPengisian] || l.levelPengisian}
+                      </td>
                       <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">{l.noSp2d || '-'}</td>
                       <td className="px-4 py-3 text-slate-700 max-w-[260px]">
                         {l.nilaiLama ? <span className="text-slate-400">{l.nilaiLama} → </span> : null}
                         <span className="font-medium text-slate-900">{l.nilaiBaru || '-'}</span>
                       </td>
                       <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                        {l.actorName} <span className="text-slate-400">({l.actorRole})</span>
+                        {l.actorName} <span className="text-slate-400">({roleLabel})</span>
                       </td>
                       <td className="px-4 py-3 text-slate-600 max-w-[260px] break-words">{l.catatan || '-'}</td>
                     </tr>

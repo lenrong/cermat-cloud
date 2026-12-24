@@ -1,4 +1,4 @@
-import type { Timestamp } from 'firebase/firestore';
+export type TimestampValue = string | null;
 
 export type UserRole = 'pending' | 'admin' | 'opd' | 'perbend' | 'kasda';
 
@@ -11,6 +11,9 @@ export type RiwayatAksi =
   | 'ISI_PERBEND'
   | 'ISI_KASDA'
   | 'FINAL_OTOMATIS'
+  | 'USUL_REKON'
+  | 'SETUJU_REKON'
+  | 'TOLAK_REKON'
   | 'KEPUTUSAN_REKON'
   | 'KUNCI_SP2D'
   | 'BUKA_KUNCI'
@@ -36,28 +39,31 @@ export type MonthName = (typeof MONTHS)[number];
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   pending: 'Menunggu Persetujuan',
-  admin: 'Admin Sistem',
-  opd: 'SKPD / OPD',
+  admin: 'Administrator Sistem',
+  opd: 'Perangkat Daerah (SKPD / OPD)',
   perbend: 'Perbendaharaan',
-  kasda: 'Kasda',
+  kasda: 'Kas Daerah',
 };
 
 export const STATUS_LABELS: Record<RekonStatus, string> = {
-  MENUNGGU: 'Menunggu',
+  MENUNGGU: 'Menunggu Pengisian',
   FINAL_OTOMATIS: 'Final Otomatis',
-  PERLU_REKON: 'Perlu Rekon',
-  FINAL_REKON: 'Final Rekon',
+  PERLU_REKON: 'Perlu Rekonsiliasi',
+  FINAL_REKON: 'Final Rekonsiliasi',
 };
 
 export const AKSI_LABELS: Record<RiwayatAksi, string> = {
-  ISI_OPD: 'Isian OPD',
-  ISI_PERBEND: 'Isian Perbend',
-  ISI_KASDA: 'Isian Kasda',
-  FINAL_OTOMATIS: 'Final Otomatis',
-  KEPUTUSAN_REKON: 'Keputusan Rekon',
-  KUNCI_SP2D: 'Kunci SP2D',
-  BUKA_KUNCI: 'Buka Kunci SP2D',
-  BA_REKON: 'Buat BA Rekon',
+  ISI_OPD: 'Pengisian Perangkat Daerah',
+  ISI_PERBEND: 'Pengisian Perbendaharaan',
+  ISI_KASDA: 'Pengisian Kas Daerah',
+  FINAL_OTOMATIS: 'Penetapan Final Otomatis',
+  USUL_REKON: 'Usulan Sumber Dana Final',
+  SETUJU_REKON: 'Persetujuan Rekonsiliasi',
+  TOLAK_REKON: 'Penolakan Usulan Rekonsiliasi',
+  KEPUTUSAN_REKON: 'Keputusan Akhir Rekonsiliasi',
+  KUNCI_SP2D: 'Penguncian SP2D',
+  BUKA_KUNCI: 'Pembukaan Kunci SP2D',
+  BA_REKON: 'Berita Acara Rekonsiliasi',
   IMPOR_DATA: 'Impor Data',
 };
 
@@ -68,24 +74,43 @@ export interface UserProfile {
   role: UserRole;
   kodeOpd: string;
   namaOpd: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  nip?: string;
+  jabatan?: string;
+  pangkatGolongan?: string;
+  noHp?: string;
+  isLocalAccount?: boolean;
+  isSimulating?: boolean;
+  realRole?: UserRole;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
+}
+
+export interface LocalAccountSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  role: 'opd' | 'perbend' | 'kasda';
+  kodeOpd: string;
+  namaOpd: string;
+  isActive: boolean;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface OpdItem {
   id: string;
   kodeOpd: string;
   namaOpd: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface MasterSumberDana {
   id: string;
   namaSumber: string;
   tahun: number;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface DpaItem {
@@ -99,14 +124,17 @@ export interface DpaItem {
   sumberDana: string;
   pagu: number;
   tahun: number;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface RealisasiItem {
   id: string;
   noSp2d: string;
   tanggalSp2d: string;
+  tanggalTransfer?: string;
+  noSpm?: string;
+  tanggalSpm?: string;
   bulan: MonthName;
   bulanIndex: number;
   tahun: number;
@@ -128,12 +156,17 @@ export interface RealisasiItem {
   isLocked: boolean;
   baRekonId: string;
   catatanRekon: string;
+  usulanSumberDana?: string;
+  usulanOlehRole?: string;
+  usulanOlehName?: string;
+  usulanCatatan?: string;
+  persetujuanRoles?: string[];
   opdUpdatedBy: string;
   perbendUpdatedBy: string;
   kasdaUpdatedBy: string;
   rekonUpdatedBy: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface Sp2dLock {
@@ -143,8 +176,22 @@ export interface Sp2dLock {
   isLocked: boolean;
   lockedBy: string;
   lockedReason: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
+}
+
+export interface BaSignerInfo {
+  nama: string;
+  nip: string;
+  jabatan: string;
+  pangkatGolongan: string;
+  unitKerja: string;
+}
+
+export interface BaSigners {
+  opd: BaSignerInfo;
+  perbend: BaSignerInfo;
+  kasda: BaSignerInfo;
 }
 
 export interface BaRekon {
@@ -156,7 +203,7 @@ export interface BaRekon {
   tahun: number;
   kodeOpd: string;
   namaOpd: string;
-  statusBa: 'DRAFT' | 'FINAL';
+  statusBa: 'DRAFT' | 'FINAL' | 'DIHAPUS';
   jumlahBaris: number;
   jumlahSamaOtomatis: number;
   jumlahSelisih: number;
@@ -165,16 +212,25 @@ export interface BaRekon {
   penandatanganPerbend: string;
   penandatanganKasda: string;
   penandatanganAdmin: string;
+  signers?: BaSigners | null;
   catatan: string;
   createdBy: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  hapusDiusulkanOlehRole?: string;
+  hapusDiusulkanOlehName?: string;
+  hapusAlasan?: string;
+  hapusPersetujuanRoles?: string[];
+  deletedAt?: TimestampValue;
+  deletedBySummary?: string;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface BaRekonItem {
   id: string;
   realisasiId: string;
   noSp2d: string;
+  tanggalSp2d?: string;
+  tanggalTransfer?: string;
   bulan: string;
   kodeOpd: string;
   namaOpd: string;
@@ -182,6 +238,7 @@ export interface BaRekonItem {
   namaSubKeg: string;
   kodeAkun: string;
   namaAkun: string;
+  uraian?: string;
   nilaiRealisasi: number;
   dpaSumberDana: string;
   sumberDanaOpd: string;
@@ -190,7 +247,7 @@ export interface BaRekonItem {
   sumberDanaFinal: string;
   statusRekon: string;
   alasanRekon: string;
-  createdAt?: Timestamp;
+  createdAt?: TimestampValue;
 }
 
 export interface RiwayatLog {
@@ -206,7 +263,7 @@ export interface RiwayatLog {
   actorUid: string;
   actorName: string;
   actorRole: string;
-  createdAt?: Timestamp;
+  createdAt?: TimestampValue;
 }
 
 export type ActiveTab =
@@ -225,6 +282,9 @@ export const LIMITS = {
   namaOpd: 200,
   noSp2d: 120,
   tanggalSp2d: 40,
+  tanggalTransfer: 40,
+  noSpm: 120,
+  tanggalSpm: 40,
   kodeSubKeg: 100,
   namaSubKeg: 300,
   kodeAkun: 100,
@@ -238,6 +298,10 @@ export const LIMITS = {
   judulBa: 200,
   penandatangan: 150,
   displayName: 150,
+  nip: 30,
+  jabatan: 150,
+  pangkatGolongan: 80,
+  noHp: 30,
   email: 200,
   lockedReason: 300,
   docId: 128,

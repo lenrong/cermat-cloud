@@ -13,8 +13,15 @@ import {
   LogOut,
   Menu,
   X,
+  ChevronDown,
 } from 'lucide-react';
-import { auth, googleProvider } from './firebase';
+import {
+  auth,
+  getLocalSessionToken,
+  googleProvider,
+  setLocalSessionToken,
+  setTestRoleOverride,
+} from './firebase';
 import {
   ROLE_LABELS,
   type ActiveTab,
@@ -28,22 +35,24 @@ import {
   type UserProfile,
 } from './types';
 import {
-  decideReconciliation,
-  ensureUserProfile,
+  approveDeleteBaDraft,
+  approveReconciliation,
+  fetchMe,
+  fetchWorkspace,
   finalizeBaRekon,
   generateBaRekon,
-  listBaRekon,
   listBaRekonItems,
-  listDpaItems,
-  listMasterSumberDana,
-  listOpd,
-  listRealisasi,
-  listRiwayat,
   listUsers,
+  loginWithLocalAccount,
+  logoutLocalAccount,
+  proposeDeleteBaDraft,
+  proposeReconciliation,
+  rejectDeleteBaDraft,
+  rejectReconciliation,
   seedSampleDataset,
   submitRoleFundingSource,
   toggleSp2dLock,
-} from './lib/firestoreService';
+} from './lib/apiService';
 import { LoginScreen, PendingApprovalScreen } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
 import { PengisianView } from './components/PengisianView';
@@ -52,17 +61,18 @@ import { BaRekonView } from './components/BaRekonView';
 import { LaporanView } from './components/LaporanView';
 import { RiwayatView } from './components/RiwayatView';
 import { ImporDataView, KlasikView, PenggunaView } from './components/AdminViews';
+import { ProfileModal, getInitials, isProfileIncomplete } from './components/ProfileModal';
 
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof LayoutDashboard; roles: UserProfile['role'][] }[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin', 'opd', 'perbend', 'kasda'] },
-  { id: 'pengisian', label: 'Pengisian SP2D', icon: ClipboardEdit, roles: ['admin', 'opd', 'perbend', 'kasda'] },
-  { id: 'rekonsiliasi', label: 'Rekonsiliasi', icon: Scale, roles: ['admin', 'opd', 'perbend', 'kasda'] },
-  { id: 'ba-rekon', label: 'BA Rekon', icon: FileCheck2, roles: ['admin', 'opd', 'perbend', 'kasda'] },
-  { id: 'laporan', label: 'Multi Laporan', icon: Download, roles: ['admin', 'opd', 'perbend', 'kasda'] },
-  { id: 'riwayat', label: 'Riwayat Audit', icon: History, roles: ['admin', 'opd', 'perbend', 'kasda'] },
-  { id: 'impor', label: 'Impor Data', icon: Upload, roles: ['admin'] },
-  { id: 'pengguna', label: 'Pengguna & Role', icon: Users, roles: ['admin'] },
-  { id: 'klasik', label: 'Excel Cepat', icon: FileSpreadsheet, roles: ['admin', 'perbend', 'kasda'] },
+  { id: 'dashboard', label: 'Dasbor Utama', icon: LayoutDashboard, roles: ['admin', 'opd', 'perbend', 'kasda'] },
+  { id: 'pengisian', label: 'Pengisian Sumber Dana', icon: ClipboardEdit, roles: ['admin', 'opd', 'perbend', 'kasda'] },
+  { id: 'rekonsiliasi', label: 'Rekonsiliasi Selisih', icon: Scale, roles: ['admin', 'opd', 'perbend', 'kasda'] },
+  { id: 'ba-rekon', label: 'Berita Acara Rekonsiliasi', icon: FileCheck2, roles: ['admin', 'opd', 'perbend', 'kasda'] },
+  { id: 'laporan', label: 'Laporan dan Ekspor Data', icon: Download, roles: ['admin', 'opd', 'perbend', 'kasda'] },
+  { id: 'riwayat', label: 'Riwayat Jejak Audit', icon: History, roles: ['admin', 'opd', 'perbend', 'kasda'] },
+  { id: 'impor', label: 'Impor Data Anggaran', icon: Upload, roles: ['admin'] },
+  { id: 'pengguna', label: 'Manajemen Pengguna & Peran', icon: Users, roles: ['admin'] },
+  { id: 'klasik', label: 'Pemetaan Excel Cepat', icon: FileSpreadsheet, roles: ['admin', 'perbend', 'kasda'] },
 ];
 
 export default function App() {
@@ -74,10 +84,13 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
 
   const [loadingData, setLoadingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [opdList, setOpdList] = useState<OpdItem[]>([]);
+  const [allOpdOptions, setAllOpdOptions] = useState<OpdItem[]>([]);
+  const [testRoleValue, setTestRoleValue] = useState<string>('admin');
   const [masterSources, setMasterSources] = useState<MasterSumberDana[]>([]);
   const [dpaItems, setDpaItems] = useState<DpaItem[]>([]);
   const [realisasi, setRealisasi] = useState<RealisasiItem[]>([]);
@@ -89,24 +102,23 @@ export default function App() {
     if (p.role === 'pending') return;
     setLoadingData(true);
     try {
-      const [opds, sources, dpa, rl, ba, logs] = await Promise.all([
-        listOpd(p),
-        listMasterSumberDana(),
-        listDpaItems(p),
-        listRealisasi(p),
-        listBaRekon(p),
-        listRiwayat(p),
-      ]);
-      setOpdList(opds);
-      setMasterSources(sources);
-      setDpaItems(dpa);
-      setRealisasi(rl);
-      setBaList(ba);
-      setRiwayat(logs);
-      if (p.role === 'admin') {
-        const uList = await listUsers();
-        setUsers(uList);
+      const data = await fetchWorkspace();
+      setOpdList(data.opdList);
+      if (data.allOpdOptions && data.allOpdOptions.length > 0) {
+        setAllOpdOptions(data.allOpdOptions);
+      } else if (p.role !== 'opd') {
+        setAllOpdOptions(data.opdList);
       }
+      setMasterSources(data.masterSources);
+      setDpaItems(data.dpaItems);
+      setRealisasi(data.realisasi);
+      setBaList(data.baList);
+      setRiwayat(data.riwayat);
+      if (p.role === 'admin') {
+        setUsers(data.users);
+      }
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Gagal memuat data workspace.');
     } finally {
       setLoadingData(false);
     }
@@ -114,14 +126,20 @@ export default function App() {
 
   const syncUser = useCallback(
     async (user: User | null) => {
+      if (getLocalSessionToken()) {
+        setAuthReady(true);
+        return;
+      }
       setFirebaseUser(user);
       if (!user) {
+        setTestRoleOverride('');
+        setTestRoleValue('admin');
         setProfile(null);
         setAuthReady(true);
         return;
       }
       try {
-        const p = await ensureUserProfile(user.uid, user.email || '', user.displayName || 'Pengguna');
+        const p = await fetchMe();
         setProfile(p);
         setAuthReady(true);
         if (p.role !== 'pending') {
@@ -146,6 +164,9 @@ export default function App() {
     setLoginLoading(true);
     setLoginError('');
     try {
+      setLocalSessionToken(null);
+      setTestRoleOverride('');
+      setTestRoleValue('admin');
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Gagal masuk dengan Google.');
@@ -154,21 +175,69 @@ export default function App() {
     }
   }
 
+  async function handleLocalLogin(username: string, password: string) {
+    setLoginError('');
+    setTestRoleOverride('');
+    setTestRoleValue('admin');
+    const { token, profile: localProfile } = await loginWithLocalAccount(username, password);
+    setLocalSessionToken(token);
+    setFirebaseUser(null);
+    setProfile(localProfile);
+    setActiveTab('dashboard');
+    await loadWorkspace(localProfile);
+  }
+
+  async function handleSwitchTestRole(value: string) {
+    setTestRoleValue(value);
+    if (value === 'admin') {
+      setTestRoleOverride('');
+    } else if (value === 'perbend' || value === 'kasda') {
+      setTestRoleOverride(value);
+    } else if (value.startsWith('opd:')) {
+      setTestRoleOverride('opd', value.slice(4));
+    }
+    try {
+      const nextProfile = await fetchMe();
+      setProfile(nextProfile);
+      const allowedTabs = NAV_ITEMS.filter((n) => n.roles.includes(nextProfile.role)).map((n) => n.id);
+      if (!allowedTabs.includes(activeTab)) {
+        setActiveTab('dashboard');
+      }
+      await loadWorkspace(nextProfile);
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Gagal mengganti peran simulasi.');
+    }
+  }
+
   async function handleLogout() {
-    await signOut(auth);
+    if (getLocalSessionToken()) {
+      try {
+        await logoutLocalAccount();
+      } catch {
+        // Ignore network error during logout cleanup
+      }
+      setLocalSessionToken(null);
+    } else {
+      await signOut(auth);
+    }
+    setTestRoleOverride('');
+    setTestRoleValue('admin');
+    setFirebaseUser(null);
     setProfile(null);
     setRealisasi([]);
     setDpaItems([]);
     setOpdList([]);
+    setAllOpdOptions([]);
     setBaList([]);
     setRiwayat([]);
+    setUsers([]);
   }
 
   async function handleSeedSample() {
     if (!profile) return;
     setSeeding(true);
     try {
-      await seedSampleDataset(profile);
+      await seedSampleDataset();
       await loadWorkspace(profile);
     } finally {
       setSeeding(false);
@@ -182,21 +251,36 @@ export default function App() {
     catatan: string,
   ) {
     if (!profile) throw new Error('Belum masuk.');
-    const res = await submitRoleFundingSource(rows, sumberDana, level, profile, catatan);
+    const res = await submitRoleFundingSource(rows, sumberDana, level, catatan);
     await loadWorkspace(profile);
     return res;
   }
 
   async function handleToggleLock(rows: RealisasiItem[], lock: boolean, reason: string) {
     if (!profile) throw new Error('Belum masuk.');
-    await toggleSp2dLock(rows, lock, reason, profile);
+    await toggleSp2dLock(rows, lock, reason);
     await loadWorkspace(profile);
   }
 
-  async function handleDecideRekon(row: RealisasiItem, finalSumberDana: string, catatanRekon: string) {
+  async function handleProposeRekon(ids: string[], finalSumberDana: string, catatan: string) {
     if (!profile) throw new Error('Belum masuk.');
-    await decideReconciliation(row, finalSumberDana, catatanRekon, profile);
+    const res = await proposeReconciliation(ids, finalSumberDana, catatan);
     await loadWorkspace(profile);
+    return res;
+  }
+
+  async function handleApproveRekon(ids: string[]) {
+    if (!profile) throw new Error('Belum masuk.');
+    const res = await approveReconciliation(ids);
+    await loadWorkspace(profile);
+    return res;
+  }
+
+  async function handleRejectRekon(ids: string[], catatan: string) {
+    if (!profile) throw new Error('Belum masuk.');
+    const res = await rejectReconciliation(ids, catatan);
+    await loadWorkspace(profile);
+    return res;
   }
 
   async function handleGenerateBa(params: {
@@ -208,15 +292,11 @@ export default function App() {
     penandatanganOpd: string;
     penandatanganPerbend: string;
     penandatanganKasda: string;
-    penandatanganAdmin: string;
+    penandatanganAdmin?: string;
     catatan: string;
   }) {
     if (!profile) throw new Error('Belum masuk.');
-    const baId = await generateBaRekon({
-      ...params,
-      existingCount: baList.length,
-      actor: profile,
-    });
+    const baId = await generateBaRekon({ ...params, penandatanganAdmin: '' });
     await loadWorkspace(profile);
     return baId;
   }
@@ -224,6 +304,25 @@ export default function App() {
   async function handleFinalizeBa(baId: string) {
     if (!profile) return;
     await finalizeBaRekon(baId);
+    await loadWorkspace(profile);
+  }
+
+  async function handleProposeDeleteBa(baId: string, alasan: string) {
+    if (!profile) return;
+    await proposeDeleteBaDraft(baId, alasan);
+    await loadWorkspace(profile);
+  }
+
+  async function handleApproveDeleteBa(baId: string) {
+    if (!profile) return { deleted: false };
+    const res = await approveDeleteBaDraft(baId);
+    await loadWorkspace(profile);
+    return { deleted: res.deleted };
+  }
+
+  async function handleRejectDeleteBa(baId: string, alasan?: string) {
+    if (!profile) return;
+    await rejectDeleteBaDraft(baId, alasan);
     await loadWorkspace(profile);
   }
 
@@ -235,8 +334,15 @@ export default function App() {
     );
   }
 
-  if (!firebaseUser || !profile) {
-    return <LoginScreen onLogin={handleLogin} loading={loginLoading} error={loginError} />;
+  if (!profile || (!firebaseUser && !profile.isLocalAccount)) {
+    return (
+      <LoginScreen
+        onLogin={handleLogin}
+        onLocalLogin={handleLocalLogin}
+        loading={loginLoading}
+        error={loginError}
+      />
+    );
   }
 
   if (profile.role === 'pending') {
@@ -249,9 +355,11 @@ export default function App() {
     );
   }
 
+  const isRealAdmin = profile.realRole === 'admin' && !profile.isLocalAccount;
+
   const visibleNav = NAV_ITEMS.filter((item) => item.roles.includes(profile.role));
   const perluRekonCount = realisasi.filter((r) => r.statusRekon === 'PERLU_REKON').length;
-  const activeNavLabel = visibleNav.find((n) => n.id === activeTab)?.label || 'Dashboard';
+  const activeNavLabel = visibleNav.find((n) => n.id === activeTab)?.label || 'Dasbor Utama';
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -265,7 +373,7 @@ export default function App() {
 
       {/* Sidebar */}
       <aside
-        className={`no-print fixed lg:sticky top-0 left-0 z-40 h-screen w-64 shrink-0 bg-slate-900 text-slate-200 flex flex-col transition-transform duration-200 ${
+        className={`no-print fixed lg:sticky top-0 left-0 z-40 h-screen w-72 shrink-0 bg-slate-900 text-slate-200 flex flex-col transition-transform duration-200 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
@@ -275,7 +383,7 @@ export default function App() {
               CERMAT CLOUD
             </div>
             <div className="text-[10px] leading-snug text-slate-400 mt-0.5 truncate" title="Cek dan Rekonsiliasi Manajemen Transaksi Berbasis Cloud">
-              Cek & Rekonsiliasi Transaksi
+              Cek dan Rekonsiliasi Transaksi
             </div>
           </div>
           <button
@@ -351,11 +459,71 @@ export default function App() {
               <span className="truncate">{activeNavLabel}</span>
             </div>
           </div>
-          <div className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-            {ROLE_LABELS[profile.role]}
-            {profile.role === 'opd' && profile.namaOpd ? ` · ${profile.namaOpd}` : ''}
+          <div className="flex items-center gap-3 shrink-0">
+            {isRealAdmin && (
+              <label className="hidden sm:flex items-center gap-1.5 text-xs text-slate-500">
+                <span>Simulasi Peran:</span>
+                <select
+                  value={testRoleValue}
+                  onChange={(e) => void handleSwitchTestRole(e.target.value)}
+                  className="px-2 py-1 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded-md max-w-[220px] cursor-pointer"
+                >
+                  <option value="admin">Administrator Sistem (Asli)</option>
+                  <option value="perbend">Perbendaharaan</option>
+                  <option value="kasda">Kas Daerah</option>
+                  {allOpdOptions.map((o) => (
+                    <option key={o.kodeOpd} value={`opd:${o.kodeOpd}`}>
+                      Perangkat Daerah: {o.namaOpd}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              className="flex items-center gap-2.5 pl-1.5 pr-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer max-w-[260px]"
+              title="Buka dan lengkapi data profil pengguna"
+            >
+              <div className="relative shrink-0">
+                <div className="w-8 h-8 rounded-full bg-slate-900 text-white text-xs font-bold flex items-center justify-center">
+                  {getInitials(profile.displayName)}
+                </div>
+                {isProfileIncomplete(profile) && (
+                  <span
+                    className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white"
+                    title="Lengkapi NIP dan Jabatan"
+                  />
+                )}
+              </div>
+              <div className="hidden sm:block text-left min-w-0 leading-tight">
+                <div className="text-xs font-semibold text-slate-900 truncate">
+                  {profile.displayName}
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  {profile.nip ? `NIP ${profile.nip}` : ROLE_LABELS[profile.role]}
+                </div>
+              </div>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
           </div>
         </header>
+
+        {profile.isSimulating && (
+          <div className="no-print bg-amber-50 border-b border-amber-200 px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <span>
+              Mode Simulasi Peran aktif sebagai <strong>{ROLE_LABELS[profile.role]}</strong>
+              {profile.role === 'opd' && profile.namaOpd ? ` (${profile.kodeOpd} — ${profile.namaOpd})` : ''}. Hak akses dan tampilan data mengikuti peran ini.
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSwitchTestRole('admin')}
+              className="px-2.5 py-1 bg-amber-700 hover:bg-amber-800 text-white font-semibold rounded cursor-pointer"
+            >
+              Kembali ke Administrator
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 p-6 max-w-7xl w-full mx-auto">
           {activeTab === 'dashboard' && (
@@ -386,7 +554,9 @@ export default function App() {
               profile={profile}
               realisasi={realisasi}
               masterSources={masterSources}
-              onDecide={handleDecideRekon}
+              onPropose={handleProposeRekon}
+              onApprove={handleApproveRekon}
+              onReject={handleRejectRekon}
             />
           )}
 
@@ -397,8 +567,11 @@ export default function App() {
               opdList={opdList}
               baList={baList}
               onGenerateBa={handleGenerateBa}
-              onLoadBaItems={(baId) => listBaRekonItems(baId, profile)}
+              onLoadBaItems={(baId) => listBaRekonItems(baId)}
               onFinalizeBa={handleFinalizeBa}
+              onProposeDeleteBa={handleProposeDeleteBa}
+              onApproveDeleteBa={handleApproveDeleteBa}
+              onRejectDeleteBa={handleRejectDeleteBa}
             />
           )}
 
@@ -406,6 +579,7 @@ export default function App() {
             <LaporanView
               profile={profile}
               realisasi={realisasi}
+              dpaItems={dpaItems}
               opdList={opdList}
               riwayat={riwayat}
             />
@@ -440,6 +614,14 @@ export default function App() {
           <span className="font-medium text-slate-700">© lenrong_ganteng</span>
         </footer>
       </div>
+
+      <ProfileModal
+        open={profileModalOpen}
+        profile={profile}
+        onClose={() => setProfileModalOpen(false)}
+        onSaved={(nextProfile) => setProfile(nextProfile)}
+        onLogout={() => void handleLogout()}
+      />
     </div>
   );
 }

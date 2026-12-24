@@ -5,25 +5,34 @@
   "type": "module",
   "description": "Pemetaan Sumber Dana Realisasi APBD",
   "scripts": {
-    "dev": "vite --host 0.0.0.0 --port 3000",
-    "start": "node server.js",
+    "dev": "tsx server.ts",
+    "start": "tsx server.ts",
     "build": "vite build",
-    "lint": "tsc --noEmit && eslint firestore.rules"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@tailwindcss/vite": "^4.3.5",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "dotenv": "^18.0.10",
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
     "eslint": "^10.17.0",
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "firebase": "^13.5.1",
+    "firebase-admin": "^14.7.0",
     "lucide-react": "^1.96.0",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }

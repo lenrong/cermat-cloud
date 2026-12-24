@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { ArrowRight, Upload, CheckCircle2, AlertTriangle, Clock, Database } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ArrowRight, Upload, CheckCircle2, AlertTriangle, Clock, Database, Download, Search } from 'lucide-react';
 import {
   MONTHS,
   ROLE_LABELS,
@@ -10,6 +10,7 @@ import {
   type UserProfile,
 } from '../types';
 import { formatCompactRupiah, formatRupiah } from '../lib/reconcile';
+import { buildSumberDanaMultiVersiSummary, exportRekapSumberDanaSemuaVersi } from '../lib/excelEngine';
 
 interface DashboardViewProps {
   profile: UserProfile;
@@ -30,6 +31,10 @@ export function DashboardView({
   onSeedSample,
   seeding,
 }: DashboardViewProps) {
+  const [sdBulan, setSdBulan] = useState<string>('ALL');
+  const [sdSearch, setSdSearch] = useState<string>('');
+  const [exportingSd, setExportingSd] = useState(false);
+
   const stats = useMemo(() => {
     const total = realisasi.length;
     const totalNilai = realisasi.reduce((s, r) => s + r.nilaiRealisasi, 0);
@@ -102,6 +107,59 @@ export function DashboardView({
 
   const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : 0);
 
+  const sdFilteredRealisasi = useMemo(
+    () => (sdBulan === 'ALL' ? realisasi : realisasi.filter((r) => r.bulan === sdBulan)),
+    [realisasi, sdBulan],
+  );
+
+  const sourceVersionSummary = useMemo(
+    () => buildSumberDanaMultiVersiSummary(sdFilteredRealisasi, dpaItems),
+    [sdFilteredRealisasi, dpaItems],
+  );
+
+  const filteredSourceRows = useMemo(() => {
+    const q = sdSearch.trim().toLowerCase();
+    if (!q) return sourceVersionSummary;
+    return sourceVersionSummary.filter((s) => s.sumberDana.toLowerCase().includes(q));
+  }, [sourceVersionSummary, sdSearch]);
+
+  const sourceTotals = useMemo(() => {
+    return filteredSourceRows.reduce(
+      (acc, s) => ({
+        paguDpa: acc.paguDpa + s.paguDpa,
+        opdCount: acc.opdCount + s.opdCount,
+        opdNilai: acc.opdNilai + s.opdNilai,
+        perbendCount: acc.perbendCount + s.perbendCount,
+        perbendNilai: acc.perbendNilai + s.perbendNilai,
+        kasdaCount: acc.kasdaCount + s.kasdaCount,
+        kasdaNilai: acc.kasdaNilai + s.kasdaNilai,
+        finalCount: acc.finalCount + s.finalCount,
+        finalNilai: acc.finalNilai + s.finalNilai,
+      }),
+      {
+        paguDpa: 0,
+        opdCount: 0,
+        opdNilai: 0,
+        perbendCount: 0,
+        perbendNilai: 0,
+        kasdaCount: 0,
+        kasdaNilai: 0,
+        finalCount: 0,
+        finalNilai: 0,
+      },
+    );
+  }, [filteredSourceRows]);
+
+  async function handleExportSourceSummary() {
+    setExportingSd(true);
+    try {
+      const label = sdBulan === 'ALL' ? 'Rekap_Sumber_Dana_Semua_Versi' : `Rekap_Sumber_Dana_${sdBulan}`;
+      await exportRekapSumberDanaSemuaVersi(sdFilteredRealisasi, dpaItems, label);
+    } finally {
+      setExportingSd(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -122,10 +180,10 @@ export function DashboardView({
         <h2 className="text-lg font-semibold text-slate-900">Belum Ada Data Realisasi</h2>
         <p className="text-sm text-slate-600 leading-relaxed">
           {profile.role === 'admin'
-            ? 'Mulai dengan mengimpor file Rekap Sumber Dana (DPA) dan Laporan Realisasi SP2D per bulan, atau muat data contoh untuk mencoba alur 4 versi dan rekonsiliasi.'
+            ? 'Mulai dengan mengimpor berkas Rekapitulasi Sumber Dana (DPA) dan Laporan Realisasi SP2D per bulan, atau muat data contoh untuk meninjau alur empat versi dan rekonsiliasi.'
             : profile.role === 'opd'
-              ? `Belum ada data realisasi untuk ${profile.namaOpd || profile.kodeOpd}. Hubungi Admin untuk mengimpor data.`
-              : 'Belum ada data realisasi yang diimpor oleh Admin.'}
+              ? `Belum ada data realisasi untuk ${profile.namaOpd || profile.kodeOpd}. Hubungi Administrator Sistem untuk mengimpor data.`
+              : 'Belum ada data realisasi yang diimpor oleh Administrator Sistem.'}
         </p>
         {profile.role === 'admin' && (
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -156,7 +214,7 @@ export function DashboardView({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500">
-            Dashboard {ROLE_LABELS[profile.role]}
+            Dasbor {ROLE_LABELS[profile.role]}
             {profile.role === 'opd' && profile.namaOpd ? ` · ${profile.namaOpd}` : ''}
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">
@@ -192,7 +250,7 @@ export function DashboardView({
             <span className="text-sm font-normal text-slate-500 ml-1.5">({pct(stats.finalTotal, stats.total)}%)</span>
           </div>
           <div className="text-xs text-slate-500 mt-1 tabular-nums">
-            {stats.finalAuto} otomatis · {stats.finalRekon} via rekon
+            {stats.finalAuto} otomatis · {stats.finalRekon} melalui rekonsiliasi
           </div>
         </div>
 
@@ -205,7 +263,7 @@ export function DashboardView({
             {stats.perluRekon}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Selisih antar role · tidak ada otomatis menang
+            Perbedaan antarperan · wajib disepakati tiga pihak
           </div>
         </div>
 
@@ -218,7 +276,7 @@ export function DashboardView({
             {stats.menunggu}
           </div>
           <div className="text-xs text-slate-500 mt-1 tabular-nums">
-            OPD {stats.opdFilled}/{stats.total} · Prb {stats.perbendFilled}/{stats.total} · Ksd {stats.kasdaFilled}/{stats.total}
+            Perangkat Daerah {stats.opdFilled}/{stats.total} · Perbendaharaan {stats.perbendFilled}/{stats.total} · Kas Daerah {stats.kasdaFilled}/{stats.total}
           </div>
         </div>
       </div>
@@ -234,7 +292,7 @@ export function DashboardView({
                 onClick={() => onNavigate('pengisian')}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:text-blue-800 cursor-pointer"
               >
-                Buka Pengisian
+                Buka Pengisian Sumber Dana
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
@@ -253,10 +311,10 @@ export function DashboardView({
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
           {[
-            { label: 'Versi SKPD / OPD', count: stats.opdFilled, color: 'bg-slate-800' },
+            { label: 'Versi Perangkat Daerah', count: stats.opdFilled, color: 'bg-slate-800' },
             { label: 'Versi Perbendaharaan', count: stats.perbendFilled, color: 'bg-blue-700' },
-            { label: 'Versi Kasda', count: stats.kasdaFilled, color: 'bg-indigo-700' },
-            { label: 'Status Final', count: stats.finalTotal, color: 'bg-emerald-700' },
+            { label: 'Versi Kas Daerah', count: stats.kasdaFilled, color: 'bg-indigo-700' },
+            { label: 'Keputusan Final', count: stats.finalTotal, color: 'bg-emerald-700' },
           ].map((item) => {
             const p = pct(item.count, stats.total);
             return (
@@ -280,14 +338,145 @@ export function DashboardView({
         </div>
       </div>
 
+      {/* Rekap Realisasi per Sumber Dana (Semua Versi) */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Realisasi per Sumber Dana (Seluruh Versi)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              Perbandingan Pagu DPA, Versi Perangkat Daerah, Versi Perbendaharaan, Versi Kas Daerah, dan Keputusan Final · {filteredSourceRows.length} sumber dana
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={sdSearch}
+                onChange={(e) => setSdSearch(e.target.value)}
+                placeholder="Cari sumber dana..."
+                className="pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-44 focus:outline-none focus:border-blue-600"
+              />
+            </div>
+            <select
+              value={sdBulan}
+              onChange={(e) => setSdBulan(e.target.value)}
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            >
+              <option value="ALL">Semua Bulan</option>
+              {MONTHS.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={exportingSd || sdFilteredRealisasi.length === 0}
+              onClick={() => void handleExportSourceSummary()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {exportingSd ? 'Mengekspor...' : 'Ekspor Excel'}
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-auto max-h-[440px]">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0 z-10">
+              <tr>
+                <th className="px-6 py-3 text-left font-semibold min-w-[230px]">Sumber Dana</th>
+                <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Pagu DPA</th>
+                <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Versi Perangkat Daerah</th>
+                <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Versi Perbendaharaan</th>
+                <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Versi Kas Daerah</th>
+                <th className="px-6 py-3 text-right font-semibold whitespace-nowrap">Keputusan Final</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredSourceRows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-6 py-8 text-center text-slate-500">
+                    Tidak ada sumber dana yang sesuai filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredSourceRows.map((s) => {
+                  const isUnassigned = s.sumberDana === '(Belum Diisi)';
+                  return (
+                    <tr key={s.sumberDana} className={`hover:bg-slate-50 ${isUnassigned ? 'bg-slate-50/60' : ''}`}>
+                      <td className={`px-6 py-2.5 ${isUnassigned ? 'italic text-slate-500' : 'font-medium text-slate-900'}`}>
+                        {s.sumberDana}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {s.paguDpa > 0 ? formatRupiah(s.paguDpa) : '—'}
+                        {s.dpaRows > 0 && (
+                          <div className="text-[10px] text-slate-400">{s.dpaRows} rincian</div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                        {s.opdCount > 0 ? formatRupiah(s.opdNilai) : '—'}
+                        <div className="text-[10px] text-slate-400">{s.opdCount} baris</div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-blue-800 whitespace-nowrap">
+                        {s.perbendCount > 0 ? formatRupiah(s.perbendNilai) : '—'}
+                        <div className="text-[10px] text-slate-400">{s.perbendCount} baris</div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-indigo-800 whitespace-nowrap">
+                        {s.kasdaCount > 0 ? formatRupiah(s.kasdaNilai) : '—'}
+                        <div className="text-[10px] text-slate-400">{s.kasdaCount} baris</div>
+                      </td>
+                      <td className="px-6 py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
+                        {s.finalCount > 0 ? formatRupiah(s.finalNilai) : '—'}
+                        <div className="text-[10px] font-normal text-slate-500">{s.finalCount} baris</div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            {filteredSourceRows.length > 0 && (
+              <tfoot className="bg-slate-50 border-t border-slate-300 font-semibold text-slate-900 sticky bottom-0">
+                <tr>
+                  <td className="px-6 py-3">Total Seluruh Baris</td>
+                  <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    {formatRupiah(sourceTotals.paguDpa)}
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    {formatRupiah(sourceTotals.opdNilai)}
+                    <div className="text-[10px] font-normal text-slate-500">{sourceTotals.opdCount} baris</div>
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    {formatRupiah(sourceTotals.perbendNilai)}
+                    <div className="text-[10px] font-normal text-slate-500">{sourceTotals.perbendCount} baris</div>
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    {formatRupiah(sourceTotals.kasdaNilai)}
+                    <div className="text-[10px] font-normal text-slate-500">{sourceTotals.kasdaCount} baris</div>
+                  </td>
+                  <td className="px-6 py-3 text-right font-mono tabular-nums text-emerald-800 whitespace-nowrap">
+                    {formatRupiah(sourceTotals.finalNilai)}
+                    <div className="text-[10px] font-normal text-slate-500">{sourceTotals.finalCount} baris</div>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+
       {/* Breakdown Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <h2 className="text-sm font-semibold text-slate-900">
-            {profile.role === 'opd' ? 'Progres per Bulan' : 'Progres per SKPD / OPD'}
+            {profile.role === 'opd' ? 'Progres Rekonsiliasi per Bulan' : 'Progres Rekonsiliasi per Perangkat Daerah'}
           </h2>
           <span className="text-xs text-slate-500">
-            {profile.role === 'opd' ? `${monthBreakdown.length} bulan aktif` : `${opdBreakdown.length} OPD`}
+            {profile.role === 'opd' ? `${monthBreakdown.length} bulan aktif` : `${opdBreakdown.length} Perangkat Daerah`}
           </span>
         </div>
 
@@ -299,8 +488,8 @@ export function DashboardView({
                   <th className="px-6 py-3 text-left font-semibold">Bulan</th>
                   <th className="px-4 py-3 text-right font-semibold">Baris</th>
                   <th className="px-4 py-3 text-right font-semibold">Nilai Realisasi</th>
-                  <th className="px-4 py-3 text-right font-semibold">Menunggu</th>
-                  <th className="px-4 py-3 text-right font-semibold">Perlu Rekon</th>
+                  <th className="px-4 py-3 text-right font-semibold">Menunggu Pengisian</th>
+                  <th className="px-4 py-3 text-right font-semibold">Perlu Rekonsiliasi</th>
                   <th className="px-6 py-3 text-right font-semibold">Final</th>
                 </tr>
               </thead>
@@ -323,12 +512,12 @@ export function DashboardView({
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-xs text-slate-600 border-b border-slate-200">
                 <tr>
-                  <th className="px-6 py-3 text-left font-semibold">Kode OPD</th>
-                  <th className="px-4 py-3 text-left font-semibold">Nama OPD / SKPD</th>
+                  <th className="px-6 py-3 text-left font-semibold">Kode SKPD</th>
+                  <th className="px-4 py-3 text-left font-semibold">Nama Perangkat Daerah</th>
                   <th className="px-4 py-3 text-right font-semibold">Realisasi</th>
-                  <th className="px-4 py-3 text-right font-semibold">OPD</th>
-                  <th className="px-4 py-3 text-right font-semibold">Perbend</th>
-                  <th className="px-4 py-3 text-right font-semibold">Kasda</th>
+                  <th className="px-4 py-3 text-right font-semibold">Perangkat Daerah</th>
+                  <th className="px-4 py-3 text-right font-semibold">Perbendaharaan</th>
+                  <th className="px-4 py-3 text-right font-semibold">Kas Daerah</th>
                   <th className="px-4 py-3 text-right font-semibold">Selisih</th>
                   <th className="px-6 py-3 text-right font-semibold">Final</th>
                 </tr>
@@ -366,7 +555,7 @@ export function DashboardView({
 
       {/* Recent status summary footer line */}
       <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
-        <span>Status legenda:</span>
+        <span>Keterangan Status:</span>
         <span className="text-amber-700 font-medium">{STATUS_LABELS.MENUNGGU}</span>
         <span>·</span>
         <span className="text-red-700 font-medium">{STATUS_LABELS.PERLU_REKON}</span>

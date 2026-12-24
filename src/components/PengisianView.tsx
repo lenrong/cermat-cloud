@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Lock, Unlock, Search, Check, AlertCircle } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Lock, Unlock, Search, Check, AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import {
   MONTHS,
   STATUS_LABELS,
@@ -49,7 +49,26 @@ export function PengisianView({
   const [selections, setSelections] = useState<Record<string, string>>({});
   const [catatanMap, setCatatanMap] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+  const [page, setPage] = useState(1);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const PAGE_SIZE = 30;
+  useEffect(() => {
+    setPage(1);
+  }, [level, bulanFilter, opdFilter, statusFilter, search]);
+
+  function toggleExpand(key: string) {
+    setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  function formatDateIndo(iso?: string): string {
+    if (!iso) return '—';
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+    if (!m) return iso;
+    const bulanNama = MONTHS[Number(m[2]) - 1];
+    return bulanNama ? `${Number(m[3])} ${bulanNama} ${m[1]}` : iso;
+  }
 
   const canFill = profile.role === 'opd' || profile.role === 'perbend' || profile.role === 'kasda';
   const canLock = profile.role === 'admin' || profile.role === 'perbend' || profile.role === 'kasda';
@@ -67,7 +86,7 @@ export function PengisianView({
       if (opdFilter !== 'ALL' && r.kodeOpd !== opdFilter) return false;
       if (statusFilter !== 'ALL' && r.statusRekon !== statusFilter) return false;
       if (q) {
-        const hay = `${r.noSp2d} ${r.kodeOpd} ${r.namaOpd} ${r.kodeSubKeg} ${r.namaSubKeg} ${r.kodeAkun} ${r.namaAkun} ${r.uraian}`.toLowerCase();
+        const hay = `${r.noSp2d} ${r.noSpm || ''} ${r.tanggalSp2d || ''} ${r.tanggalTransfer || ''} ${r.kodeOpd} ${r.namaOpd} ${r.kodeSubKeg} ${r.namaSubKeg} ${r.kodeAkun} ${r.namaAkun} ${r.uraian}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -93,8 +112,8 @@ export function PengisianView({
     for (const r of filtered) {
       const k =
         level === 'SP2D'
-          ? `${r.kodeOpd}||${r.noSp2d}`
-          : `${r.kodeOpd}||${r.kodeSubKeg || r.namaSubKeg}`;
+          ? `${r.tahun}||${r.kodeOpd}||${r.noSp2d}`
+          : `${r.tahun}||${r.kodeOpd}||${r.kodeSubKeg || r.namaSubKeg}`;
       const list = map.get(k) || [];
       list.push(r);
       map.set(k, list);
@@ -131,7 +150,7 @@ export function PengisianView({
   async function handleSaveGroup(groupKey: string, rows: RealisasiItem[]) {
     const val = selections[groupKey] || '';
     if (!val) {
-      setFeedback({ type: 'err', text: 'Pilih sumber dana dari dropdown DPA terlebih dahulu (tidak dapat diketik).' });
+      setFeedback({ type: 'err', text: 'Pilih sumber dana dari daftar resmi DPA terlebih dahulu.' });
       return;
     }
     setBusyKey(groupKey);
@@ -140,11 +159,11 @@ export function PengisianView({
       const res = await onSubmitSource(rows, val, level, catatanMap[groupKey] || '');
       const parts = [`${res.updated} baris tersimpan`];
       if (res.autoFinalCount > 0) parts.push(`${res.autoFinalCount} otomatis Final`);
-      if (res.skippedLocked > 0) parts.push(`${res.skippedLocked} dilewati (terkunci/final rekon)`);
+      if (res.skippedLocked > 0) parts.push(`${res.skippedLocked} dilewati (terkunci atau final rekonsiliasi)`);
       setFeedback({ type: 'ok', text: `${parts.join(' · ')}.` });
       setCatatanMap((prev) => ({ ...prev, [groupKey]: '' }));
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pilihan.' });
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pilihan sumber dana.' });
     } finally {
       setBusyKey(null);
     }
@@ -154,13 +173,13 @@ export function PengisianView({
     setBusyKey(`lk_${groupKey}`);
     setFeedback(null);
     try {
-      await onToggleLock(rows, lock, lock ? 'SP2D dikunci untuk menjaga data rekonsiliasi' : 'Kunci dibuka oleh Admin');
+      await onToggleLock(rows, lock, lock ? 'SP2D dikunci untuk menjaga keutuhan data rekonsiliasi' : 'Kunci dibuka oleh Administrator Sistem');
       setFeedback({
         type: 'ok',
-        text: lock ? `SP2D ${rows[0].noSp2d} berhasil dikunci.` : `Kunci SP2D ${rows[0].noSp2d} dibuka.`,
+        text: lock ? `SP2D ${rows[0].noSp2d} berhasil dikunci.` : `Kunci SP2D ${rows[0].noSp2d} berhasil dibuka.`,
       });
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengubah kunci SP2D.' });
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengubah status kunci SP2D.' });
     } finally {
       setBusyKey(null);
     }
@@ -171,10 +190,10 @@ export function PengisianView({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500">
-            Pengisian Sumber Dana · Sumber pilihan resmi dari DPA (tanpa ketik bebas)
+            Pengisian Sumber Dana · Berdasarkan daftar resmi Dokumen Pelaksanaan Anggaran (DPA)
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">
-            {canFill ? `Input Sumber Dana (${profile.role === 'opd' ? 'SKPD/OPD' : profile.role === 'perbend' ? 'Perbendaharaan' : 'Kasda'})` : 'Kontrol & Kuncian SP2D'}
+            {canFill ? `Pengisian Sumber Dana (${profile.role === 'opd' ? 'Perangkat Daerah' : profile.role === 'perbend' ? 'Perbendaharaan' : 'Kas Daerah'})` : 'Pemantauan dan Penguncian SP2D'}
           </h1>
         </div>
 
@@ -209,7 +228,7 @@ export function PengisianView({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari nomor SP2D, sub kegiatan, atau rekening..."
+            placeholder="Cari nomor SP2D, nomor SPM, keterangan dokumen, sub kegiatan, atau rekening..."
             className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
           />
         </div>
@@ -233,7 +252,7 @@ export function PengisianView({
             onChange={(e) => setOpdFilter(e.target.value)}
             className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg max-w-[240px] focus:outline-none focus:border-blue-600"
           >
-            <option value="ALL">Semua OPD</option>
+            <option value="ALL">Semua Perangkat Daerah</option>
             {opdList.map((o) => (
               <option key={o.id} value={o.kodeOpd}>
                 {o.kodeOpd} - {o.namaOpd}
@@ -248,10 +267,10 @@ export function PengisianView({
           className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
         >
           <option value="ALL">Semua Status</option>
-          <option value="MENUNGGU">Menunggu</option>
-          <option value="PERLU_REKON">Perlu Rekon</option>
-          <option value="FINAL_OTOMATIS">Final Otomatis</option>
-          <option value="FINAL_REKON">Final Rekon</option>
+          <option value="MENUNGGU">{STATUS_LABELS.MENUNGGU}</option>
+          <option value="PERLU_REKON">{STATUS_LABELS.PERLU_REKON}</option>
+          <option value="FINAL_OTOMATIS">{STATUS_LABELS.FINAL_OTOMATIS}</option>
+          <option value="FINAL_REKON">{STATUS_LABELS.FINAL_REKON}</option>
         </select>
       </div>
 
@@ -270,17 +289,25 @@ export function PengisianView({
 
       {!allMasterNames.length && (
         <div className="px-4 py-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
-          Master Sumber Dana DPA belum tersedia. Admin perlu mengimpor file Rekap Sumber Dana / DPA terlebih dahulu agar pilihan dropdown muncul.
+          Daftar Sumber Dana Induk DPA belum tersedia. Administrator Sistem perlu mengimpor berkas Rekapitulasi Sumber Dana / DPA terlebih dahulu agar pilihan tersedia.
         </div>
       )}
 
       {/* Main Data View */}
+      {(() => {
+        const totalPages = Math.max(1, Math.ceil(grouped.length / PAGE_SIZE));
+        const safePage = Math.min(page, totalPages);
+        const startIdx = (safePage - 1) * PAGE_SIZE;
+        const pageGroups = grouped.slice(startIdx, startIdx + PAGE_SIZE);
+        return (
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between text-xs text-slate-500">
+        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
           <span className="tabular-nums">
-            Menampilkan {grouped.length} grup ({filtered.length} baris rekening)
+            {grouped.length === 0
+              ? '0 kelompok'
+              : `Menampilkan ${startIdx + 1}–${Math.min(startIdx + PAGE_SIZE, grouped.length)} dari ${grouped.length.toLocaleString('id-ID')} kelompok (${filtered.length.toLocaleString('id-ID')} baris rekening)`}
           </span>
-          <span>DPA hanya pembanding · Tidak otomatis menang</span>
+          <span>DPA sebagai pembanding · Keputusan final berdasarkan kesepakatan tiga pihak</span>
         </div>
 
         {grouped.length === 0 ? (
@@ -289,7 +316,7 @@ export function PengisianView({
           </div>
         ) : (
           <div className="divide-y divide-slate-200">
-            {grouped.map((g) => {
+            {pageGroups.map((g) => {
               const first = g.rows[0];
               const isLocked = g.allLocked;
               const isReadOnly = !canFill || isLocked || g.allFinalRekon;
@@ -303,7 +330,21 @@ export function PengisianView({
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-semibold text-slate-900">{g.title}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(g.key)}
+                          className="inline-flex items-center gap-1.5 text-left group cursor-pointer"
+                          title="Klik untuk melihat rincian Tanggal SP2D, Tanggal Transfer, SPM, dan Keterangan Dokumen"
+                        >
+                          {expandedKeys[g.key] ? (
+                            <ChevronDown className="w-4 h-4 text-blue-700 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-blue-700 shrink-0" />
+                          )}
+                          <span className="font-mono text-sm font-semibold text-blue-800 group-hover:text-blue-950 group-hover:underline">
+                            {g.title}
+                          </span>
+                        </button>
                         <span className="text-slate-300">·</span>
                         <span className="text-xs text-slate-500">{g.meta}</span>
                         {isLocked && (
@@ -316,7 +357,7 @@ export function PengisianView({
                           </>
                         )}
                       </div>
-                      <div className="text-xs text-slate-600 break-words">{g.subtitle}</div>
+                      <div className="text-xs text-slate-600 break-words pl-5">{g.subtitle}</div>
                     </div>
 
                     <div className="flex items-center gap-4 shrink-0">
@@ -325,7 +366,7 @@ export function PengisianView({
                           {formatRupiah(g.totalNilai)}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          DPA: {first.dpaSumberDana || 'Belum ada di DPA'}
+                          DPA: {first.dpaSumberDana || 'Belum tercantum di DPA'}
                         </div>
                       </div>
 
@@ -341,32 +382,120 @@ export function PengisianView({
                                 : 'border-slate-200 text-slate-400 cursor-not-allowed'
                               : 'border-slate-300 text-slate-700 hover:bg-slate-100'
                           }`}
-                          title={isLocked && !canUnlock ? 'Hanya Admin yang dapat membuka kunci' : undefined}
+                          title={isLocked && !canUnlock ? 'Hanya Administrator Sistem yang dapat membuka kunci' : undefined}
                         >
                           {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                          {isLocked ? 'Buka' : 'Kunci'}
+                          {isLocked ? 'Buka Kunci' : 'Kunci SP2D'}
                         </button>
                       )}
                     </div>
                   </div>
 
+                  {/* Expanded Document Detail Panel (on SP2D click) */}
+                  {expandedKeys[g.key] && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3 text-xs">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div>
+                          <div className="text-slate-500">Tanggal SP2D</div>
+                          <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+                            {formatDateIndo(first.tanggalSp2d)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">Tanggal Transfer (Penentu Bulan)</div>
+                          <div className="font-semibold text-blue-800 mt-0.5 tabular-nums">
+                            {formatDateIndo(first.tanggalTransfer)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">Nomor SPM</div>
+                          <div className="font-mono font-semibold text-slate-900 mt-0.5 break-all">
+                            {first.noSpm || '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">Tanggal SPM</div>
+                          <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+                            {formatDateIndo(first.tanggalSpm)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-200">
+                        <div className="text-slate-500">Keterangan Dokumen</div>
+                        <div className="text-slate-800 mt-0.5 leading-relaxed">
+                          {Array.from(new Set(g.rows.map((r) => r.uraian).filter(Boolean))).join(' · ') || '—'}
+                        </div>
+                      </div>
+
+                      {level !== 'REKENING' && (
+                        <div className="pt-2.5 border-t border-slate-200 overflow-x-auto">
+                          <table className="w-full text-[11px]">
+                            <thead className="text-slate-500 border-b border-slate-200">
+                              <tr>
+                                <th className="py-1.5 pr-3 text-left font-semibold">Rekening / Uraian</th>
+                                {level === 'SUB_KEGIATAN' && (
+                                  <th className="py-1.5 pr-3 text-left font-semibold">SP2D / SPM</th>
+                                )}
+                                <th className="py-1.5 pr-3 text-left font-semibold">Tanggal SP2D</th>
+                                <th className="py-1.5 pr-3 text-left font-semibold">Tanggal Transfer</th>
+                                <th className="py-1.5 text-right font-semibold">Nilai Realisasi</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200/70">
+                              {g.rows.map((row) => (
+                                <tr key={row.id}>
+                                  <td className="py-1.5 pr-3 align-top">
+                                    <div className="font-medium text-slate-900">
+                                      {row.kodeAkun} {row.namaAkun}
+                                    </div>
+                                    {row.uraian && (
+                                      <div className="text-slate-500 mt-0.5">{row.uraian}</div>
+                                    )}
+                                  </td>
+                                  {level === 'SUB_KEGIATAN' && (
+                                    <td className="py-1.5 pr-3 align-top font-mono text-slate-700">
+                                      <div>{row.noSp2d}</div>
+                                      {row.noSpm && (
+                                        <div className="text-[10px] text-slate-500">Nomor SPM: {row.noSpm}</div>
+                                      )}
+                                    </td>
+                                  )}
+                                  <td className="py-1.5 pr-3 align-top whitespace-nowrap text-slate-700 tabular-nums">
+                                    {formatDateIndo(row.tanggalSp2d)}
+                                  </td>
+                                  <td className="py-1.5 pr-3 align-top whitespace-nowrap text-blue-800 font-medium tabular-nums">
+                                    {formatDateIndo(row.tanggalTransfer)}
+                                  </td>
+                                  <td className="py-1.5 align-top text-right font-mono font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                                    {formatRupiah(row.nilaiRealisasi)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* 4 Version Comparison Row */}
                   {level === 'REKENING' ? (
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs pt-2 border-t border-slate-100">
                       <div>
-                        <div className="text-slate-400">Versi OPD</div>
+                        <div className="text-slate-400">Versi Perangkat Daerah</div>
                         <div className="font-medium text-slate-800 mt-0.5">{first.sumberDanaOpd || '—'}</div>
                       </div>
                       <div>
-                        <div className="text-slate-400">Versi Perbend</div>
+                        <div className="text-slate-400">Versi Perbendaharaan</div>
                         <div className="font-medium text-slate-800 mt-0.5">{first.sumberDanaPerbend || '—'}</div>
                       </div>
                       <div>
-                        <div className="text-slate-400">Versi Kasda</div>
+                        <div className="text-slate-400">Versi Kas Daerah</div>
                         <div className="font-medium text-slate-800 mt-0.5">{first.sumberDanaKasda || '—'}</div>
                       </div>
                       <div>
-                        <div className="text-slate-400">Versi Final</div>
+                        <div className="text-slate-400">Keputusan Final</div>
                         <div className="font-semibold text-emerald-700 mt-0.5">{first.sumberDanaFinal || '—'}</div>
                       </div>
                       <div>
@@ -378,10 +507,10 @@ export function PengisianView({
                     </div>
                   ) : (
                     <div className="text-xs text-slate-600 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1">
-                      <span>OPD terisi: <strong className="tabular-nums">{g.rows.filter((r) => r.sumberDanaOpd).length}/{g.rows.length}</strong></span>
-                      <span>Perbend terisi: <strong className="tabular-nums">{g.rows.filter((r) => r.sumberDanaPerbend).length}/{g.rows.length}</strong></span>
-                      <span>Kasda terisi: <strong className="tabular-nums">{g.rows.filter((r) => r.sumberDanaKasda).length}/{g.rows.length}</strong></span>
-                      <span>Perlu Rekon: <strong className="text-red-700 tabular-nums">{g.rows.filter((r) => r.statusRekon === 'PERLU_REKON').length}</strong></span>
+                      <span>Perangkat Daerah terisi: <strong className="tabular-nums">{g.rows.filter((r) => r.sumberDanaOpd).length}/{g.rows.length}</strong></span>
+                      <span>Perbendaharaan terisi: <strong className="tabular-nums">{g.rows.filter((r) => r.sumberDanaPerbend).length}/{g.rows.length}</strong></span>
+                      <span>Kas Daerah terisi: <strong className="tabular-nums">{g.rows.filter((r) => r.sumberDanaKasda).length}/{g.rows.length}</strong></span>
+                      <span>Perlu Rekonsiliasi: <strong className="text-red-700 tabular-nums">{g.rows.filter((r) => r.statusRekon === 'PERLU_REKON').length}</strong></span>
                       <span>Final: <strong className="text-emerald-700 tabular-nums">{g.rows.filter((r) => r.statusRekon === 'FINAL_OTOMATIS' || r.statusRekon === 'FINAL_REKON').length}</strong></span>
                     </div>
                   )}
@@ -397,7 +526,7 @@ export function PengisianView({
                       >
                         <option value="">-- Pilih Sumber Dana dari DPA --</option>
                         {g.dpaMatched.length > 0 && (
-                          <optgroup label="Cocok dengan DPA Baris Ini">
+                          <optgroup label="Sesuai dengan DPA Baris Ini">
                             {g.dpaMatched.map((s) => (
                               <option key={`m_${s}`} value={s}>
                                 {s}
@@ -406,7 +535,7 @@ export function PengisianView({
                           </optgroup>
                         )}
                         {extraSources.length > 0 && (
-                          <optgroup label="Sumber Dana Lain di Master DPA">
+                          <optgroup label="Sumber Dana Lain di Daftar Induk DPA">
                             {extraSources.map((s) => (
                               <option key={`e_${s}`} value={s}>
                                 {s}
@@ -444,7 +573,35 @@ export function PengisianView({
             })}
           </div>
         )}
+
+        {totalPages > 1 && (
+          <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <span className="tabular-nums">
+              Halaman <strong>{safePage}</strong> dari <strong>{totalPages}</strong>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 border border-slate-300 bg-white rounded-md font-medium hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                Sebelumnya
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 border border-slate-300 bg-white rounded-md font-medium hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                Berikutnya
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+        );
+      })()}
     </div>
   );
 }
