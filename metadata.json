@@ -1,0 +1,5 @@
+{
+  "name": "Rekonsiliasi Sumber Dana APBD",
+  "description": "Sistem pemetaan dan rekonsiliasi sumber dana realisasi SP2D APBD multi-role (SKPD/OPD, Perbendaharaan, Kasda, Final) dengan pembanding DPA, riwayat audit, dan BA Rekon otomatis.",
+  "requestFramePermissions": []
+}

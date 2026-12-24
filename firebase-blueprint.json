@@ -1,0 +1,595 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "Admin Marker",
+      "description": "Marker document identifying a verified admin user UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user profile with RBAC role and optional OPD assignment (contains PII email).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "role": {
+          "type": "string",
+          "enum": ["pending", "admin", "opd", "perbend", "kasda"]
+        },
+        "kodeOpd": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "namaOpd": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "kodeOpd", "namaOpd", "createdAt", "updatedAt"]
+    },
+    "OpdItem": {
+      "title": "OPD Master",
+      "description": "Master list of SKPD / OPD entities.",
+      "type": "object",
+      "properties": {
+        "kodeOpd": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "namaOpd": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["kodeOpd", "namaOpd", "createdAt", "updatedAt"]
+    },
+    "DpaItem": {
+      "title": "DPA Reference Item",
+      "description": "Imported DPA funding source record strictly used as reference and dropdown source.",
+      "type": "object",
+      "properties": {
+        "kodeOpd": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "namaOpd": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "kodeSubKeg": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "namaSubKeg": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "kodeAkun": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "namaAkun": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "sumberDana": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "pagu": {
+          "type": "number"
+        },
+        "tahun": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["kodeOpd", "namaOpd", "kodeSubKeg", "namaSubKeg", "kodeAkun", "namaAkun", "sumberDana", "pagu", "tahun", "createdAt", "updatedAt"]
+    },
+    "RealisasiItem": {
+      "title": "Realisasi SP2D Item",
+      "description": "Monthly realization row keyed by SP2D with separate immutable role funding source versions and reconciliation outcome.",
+      "type": "object",
+      "properties": {
+        "noSp2d": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "tanggalSp2d": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "bulan": {
+          "type": "string",
+          "enum": ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
+        },
+        "bulanIndex": {
+          "type": "number"
+        },
+        "tahun": {
+          "type": "number"
+        },
+        "kodeOpd": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "namaOpd": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "kodeSubKeg": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "namaSubKeg": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "kodeAkun": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "namaAkun": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "uraian": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "nilaiRealisasi": {
+          "type": "number"
+        },
+        "dpaSumberDana": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "dpaSources": {
+          "type": "array",
+          "description": "Bounded list (max 10) of DPA funding source options for this line."
+        },
+        "sumberDanaOpd": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "sumberDanaPerbend": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "sumberDanaKasda": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "sumberDanaFinal": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "statusRekon": {
+          "type": "string",
+          "enum": ["MENUNGGU", "FINAL_OTOMATIS", "PERLU_REKON", "FINAL_REKON"]
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "baRekonId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "catatanRekon": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "opdUpdatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "perbendUpdatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "kasdaUpdatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "rekonUpdatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "noSp2d", "tanggalSp2d", "bulan", "bulanIndex", "tahun",
+        "kodeOpd", "namaOpd", "kodeSubKeg", "namaSubKeg", "kodeAkun", "namaAkun",
+        "uraian", "nilaiRealisasi", "dpaSumberDana", "dpaSources",
+        "sumberDanaOpd", "sumberDanaPerbend", "sumberDanaKasda", "sumberDanaFinal",
+        "statusRekon", "isLocked", "baRekonId", "catatanRekon",
+        "opdUpdatedBy", "perbendUpdatedBy", "kasdaUpdatedBy", "rekonUpdatedBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Sp2dLock": {
+      "title": "SP2D Lock",
+      "description": "Lock status registry keyed by sanitized SP2D number.",
+      "type": "object",
+      "properties": {
+        "noSp2d": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "kodeOpd": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "lockedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lockedReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["noSp2d", "kodeOpd", "isLocked", "lockedBy", "lockedReason", "createdAt", "updatedAt"]
+    },
+    "BaRekon": {
+      "title": "Berita Acara Rekonsiliasi",
+      "description": "Auto-generated reconciliation minutes header document.",
+      "type": "object",
+      "properties": {
+        "nomorBa": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "judul": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "tanggalBa": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "bulan": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "tahun": {
+          "type": "number"
+        },
+        "kodeOpd": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "namaOpd": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "statusBa": {
+          "type": "string",
+          "enum": ["DRAFT", "FINAL"]
+        },
+        "jumlahBaris": {
+          "type": "number"
+        },
+        "jumlahSamaOtomatis": {
+          "type": "number"
+        },
+        "jumlahSelisih": {
+          "type": "number"
+        },
+        "totalNilai": {
+          "type": "number"
+        },
+        "penandatanganOpd": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "penandatanganPerbend": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "penandatanganKasda": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "penandatanganAdmin": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "catatan": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "nomorBa", "judul", "tanggalBa", "bulan", "tahun", "kodeOpd", "namaOpd",
+        "statusBa", "jumlahBaris", "jumlahSamaOtomatis", "jumlahSelisih", "totalNilai",
+        "penandatanganOpd", "penandatanganPerbend", "penandatanganKasda", "penandatanganAdmin",
+        "catatan", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "BaRekonItem": {
+      "title": "Berita Acara Rekonsiliasi Item",
+      "description": "Immutable snapshot line inside a BA Rekon document.",
+      "type": "object",
+      "properties": {
+        "realisasiId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "noSp2d": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "bulan": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "kodeOpd": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "namaOpd": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "kodeSubKeg": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "namaSubKeg": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "kodeAkun": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "namaAkun": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "nilaiRealisasi": {
+          "type": "number"
+        },
+        "dpaSumberDana": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "sumberDanaOpd": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "sumberDanaPerbend": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "sumberDanaKasda": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "sumberDanaFinal": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "statusRekon": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "alasanRekon": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "realisasiId", "noSp2d", "bulan", "kodeOpd", "namaOpd",
+        "kodeSubKeg", "namaSubKeg", "kodeAkun", "namaAkun",
+        "nilaiRealisasi", "dpaSumberDana", "sumberDanaOpd", "sumberDanaPerbend",
+        "sumberDanaKasda", "sumberDanaFinal", "statusRekon", "alasanRekon", "createdAt"
+      ]
+    },
+    "RiwayatLog": {
+      "title": "Audit Trail Riwayat",
+      "description": "Immutable append-only audit log recording all role inputs, lock actions, imports, and reconciliation decisions.",
+      "type": "object",
+      "properties": {
+        "realisasiId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "noSp2d": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "kodeOpd": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "aksi": {
+          "type": "string",
+          "enum": ["ISI_OPD", "ISI_PERBEND", "ISI_KASDA", "FINAL_OTOMATIS", "KEPUTUSAN_REKON", "KUNCI_SP2D", "BUKA_KUNCI", "BA_REKON", "IMPOR_DATA"]
+        },
+        "levelPengisian": {
+          "type": "string",
+          "enum": ["SP2D", "SUB_KEGIATAN", "REKENING", "SISTEM"]
+        },
+        "nilaiLama": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "nilaiBaru": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "catatan": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "actorRole": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "realisasiId", "noSp2d", "kodeOpd", "aksi", "levelPengisian",
+        "nilaiLama", "nilaiBaru", "catatan", "actorUid", "actorName", "actorRole", "createdAt"
+      ]
+    },
+    "MasterSumberDana": {
+      "title": "Master Sumber Dana DPA",
+      "description": "Unique funding source names extracted from imported DPA files so roles select from valid DPA values only (no free typing).",
+      "type": "object",
+      "properties": {
+        "namaSumber": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "tahun": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["namaSumber", "tahun", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted admin role marker documents."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profiles with RBAC role and OPD assignment (contains email PII)."
+    },
+    "/opdList/{opdId}": {
+      "schema": { "$ref": "#/entities/OpdItem" },
+      "description": "Master list of SKPD / OPD."
+    },
+    "/masterSumberDana/{sourceId}": {
+      "schema": { "$ref": "#/entities/MasterSumberDana" },
+      "description": "Unique DPA-derived funding source names for dropdown selection without exposing other OPDs' DPA budgets."
+    },
+    "/dpaItems/{dpaId}": {
+      "schema": { "$ref": "#/entities/DpaItem" },
+      "description": "Master DPA funding source items used strictly as reference dropdown options."
+    },
+    "/realisasi/{realisasiId}": {
+      "schema": { "$ref": "#/entities/RealisasiItem" },
+      "description": "Monthly realization items locked by SP2D number with immutable per-role versions."
+    },
+    "/sp2dLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/Sp2dLock" },
+      "description": "SP2D lock records preventing unapproved overwrites."
+    },
+    "/baRekon/{baId}": {
+      "schema": { "$ref": "#/entities/BaRekon" },
+      "description": "Auto-generated Berita Acara Rekonsiliasi headers."
+    },
+    "/baRekon/{baId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/BaRekonItem" },
+      "description": "Immutable snapshot rows attached to a BA Rekon."
+    },
+    "/riwayat/{logId}": {
+      "schema": { "$ref": "#/entities/RiwayatLog" },
+      "description": "Append-only audit trail history."
+    }
+  }
+}

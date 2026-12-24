@@ -1,0 +1,568 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVES & HELPERS ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'hendra.keumamuju@gmail.com';
+    }
+
+    function hasAdminMarker() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function userDocExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserRole() {
+      return userDocExists()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : 'none';
+    }
+
+    function userKodeOpd() {
+      return userDocExists()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.kodeOpd
+        : '';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || hasAdminMarker() || (isVerified() && getUserRole() == 'admin');
+    }
+
+    function isPerbend() {
+      return isVerified() && getUserRole() == 'perbend';
+    }
+
+    function isKasda() {
+      return isVerified() && getUserRole() == 'kasda';
+    }
+
+    function isOpd() {
+      return isVerified() && getUserRole() == 'opd' && userKodeOpd() != '';
+    }
+
+    function isStaffAllOpd() {
+      return isAdmin() || isPerbend() || isKasda();
+    }
+
+    function isActiveUser() {
+      return isStaffAllOpd() || isOpd();
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function validOptNum(val) {
+      return (val is int || val is float);
+    }
+
+    function validTimeCreate(d) {
+      return d.createdAt == request.time && d.updatedAt == request.time;
+    }
+
+    function validTimeUpdate(d) {
+      return d.createdAt == existing().createdAt && d.updatedAt == request.time;
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidAdminMarker(d, docId) {
+      return d.keys().hasAll(['uid', 'createdAt'])
+        && d.keys().hasOnly(['uid', 'createdAt'])
+        && isValidId(d.uid)
+        && d.uid == docId
+        && d.createdAt == request.time;
+    }
+
+    function isValidUserProfile(d, docId) {
+      return d.keys().hasAll(['uid', 'email', 'displayName', 'role', 'kodeOpd', 'namaOpd', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'kodeOpd', 'namaOpd', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && d.uid == docId
+        && validStr(d.email, 3, 200)
+        && validStr(d.displayName, 1, 150)
+        && d.role in ['pending', 'admin', 'opd', 'perbend', 'kasda']
+        && validStr(d.kodeOpd, 0, 80)
+        && validStr(d.namaOpd, 0, 200)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidOpdItem(d) {
+      return d.keys().hasAll(['kodeOpd', 'namaOpd', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['kodeOpd', 'namaOpd', 'createdAt', 'updatedAt'])
+        && validStr(d.kodeOpd, 1, 80)
+        && validStr(d.namaOpd, 1, 200)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMasterSumberDana(d) {
+      return d.keys().hasAll(['namaSumber', 'tahun', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['namaSumber', 'tahun', 'createdAt', 'updatedAt'])
+        && validStr(d.namaSumber, 1, 200)
+        && validOptNum(d.tahun)
+        && d.tahun >= 2000 && d.tahun <= 2100
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidDpaItem(d) {
+      return d.keys().hasAll([
+          'kodeOpd', 'namaOpd', 'kodeSubKeg', 'namaSubKeg',
+          'kodeAkun', 'namaAkun', 'sumberDana', 'pagu', 'tahun',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'kodeOpd', 'namaOpd', 'kodeSubKeg', 'namaSubKeg',
+          'kodeAkun', 'namaAkun', 'sumberDana', 'pagu', 'tahun',
+          'createdAt', 'updatedAt'
+        ])
+        && validStr(d.kodeOpd, 0, 80)
+        && validStr(d.namaOpd, 0, 200)
+        && validStr(d.kodeSubKeg, 0, 100)
+        && validStr(d.namaSubKeg, 0, 300)
+        && validStr(d.kodeAkun, 0, 100)
+        && validStr(d.namaAkun, 0, 300)
+        && validStr(d.sumberDana, 1, 200)
+        && validOptNum(d.pagu)
+        && validOptNum(d.tahun)
+        && d.tahun >= 2000 && d.tahun <= 2100
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidOutcomeConsistency(d) {
+      return (
+        (d.statusRekon == 'MENUNGGU'
+          && d.sumberDanaFinal == ''
+          && (d.sumberDanaOpd == '' || d.sumberDanaPerbend == '' || d.sumberDanaKasda == ''))
+        || (d.statusRekon == 'FINAL_OTOMATIS'
+          && d.sumberDanaOpd != ''
+          && d.sumberDanaOpd == d.sumberDanaPerbend
+          && d.sumberDanaPerbend == d.sumberDanaKasda
+          && d.sumberDanaFinal == d.sumberDanaOpd)
+        || (d.statusRekon == 'PERLU_REKON'
+          && d.sumberDanaOpd != ''
+          && d.sumberDanaPerbend != ''
+          && d.sumberDanaKasda != ''
+          && (d.sumberDanaOpd != d.sumberDanaPerbend || d.sumberDanaPerbend != d.sumberDanaKasda)
+          && d.sumberDanaFinal == '')
+        || (d.statusRekon == 'FINAL_REKON'
+          && d.sumberDanaFinal != '')
+      );
+    }
+
+    function isValidRealisasi(d) {
+      return d.keys().hasAll([
+          'noSp2d', 'tanggalSp2d', 'bulan', 'bulanIndex', 'tahun',
+          'kodeOpd', 'namaOpd', 'kodeSubKeg', 'namaSubKeg', 'kodeAkun', 'namaAkun',
+          'uraian', 'nilaiRealisasi', 'dpaSumberDana', 'dpaSources',
+          'sumberDanaOpd', 'sumberDanaPerbend', 'sumberDanaKasda', 'sumberDanaFinal',
+          'statusRekon', 'isLocked', 'baRekonId', 'catatanRekon',
+          'opdUpdatedBy', 'perbendUpdatedBy', 'kasdaUpdatedBy', 'rekonUpdatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'noSp2d', 'tanggalSp2d', 'bulan', 'bulanIndex', 'tahun',
+          'kodeOpd', 'namaOpd', 'kodeSubKeg', 'namaSubKeg', 'kodeAkun', 'namaAkun',
+          'uraian', 'nilaiRealisasi', 'dpaSumberDana', 'dpaSources',
+          'sumberDanaOpd', 'sumberDanaPerbend', 'sumberDanaKasda', 'sumberDanaFinal',
+          'statusRekon', 'isLocked', 'baRekonId', 'catatanRekon',
+          'opdUpdatedBy', 'perbendUpdatedBy', 'kasdaUpdatedBy', 'rekonUpdatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && validStr(d.noSp2d, 1, 120)
+        && validStr(d.tanggalSp2d, 0, 40)
+        && d.bulan in ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember']
+        && validOptNum(d.bulanIndex) && d.bulanIndex >= 1 && d.bulanIndex <= 12
+        && validOptNum(d.tahun) && d.tahun >= 2000 && d.tahun <= 2100
+        && validStr(d.kodeOpd, 1, 80)
+        && validStr(d.namaOpd, 0, 200)
+        && validStr(d.kodeSubKeg, 0, 100)
+        && validStr(d.namaSubKeg, 0, 300)
+        && validStr(d.kodeAkun, 0, 100)
+        && validStr(d.namaAkun, 0, 300)
+        && validStr(d.uraian, 0, 500)
+        && validOptNum(d.nilaiRealisasi)
+        && validStr(d.dpaSumberDana, 0, 400)
+        && d.dpaSources is list
+        && d.dpaSources.size() <= 10
+        && (d.dpaSources.size() == 0 || (d.dpaSources[0] is string && d.dpaSources[0].size() <= 200))
+        && validStr(d.sumberDanaOpd, 0, 200)
+        && validStr(d.sumberDanaPerbend, 0, 200)
+        && validStr(d.sumberDanaKasda, 0, 200)
+        && validStr(d.sumberDanaFinal, 0, 200)
+        && d.statusRekon in ['MENUNGGU', 'FINAL_OTOMATIS', 'PERLU_REKON', 'FINAL_REKON']
+        && d.isLocked is bool
+        && validStr(d.baRekonId, 0, 128)
+        && validStr(d.catatanRekon, 0, 500)
+        && validStr(d.opdUpdatedBy, 0, 128)
+        && validStr(d.perbendUpdatedBy, 0, 128)
+        && validStr(d.kasdaUpdatedBy, 0, 128)
+        && validStr(d.rekonUpdatedBy, 0, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp
+        && isValidOutcomeConsistency(d);
+    }
+
+    function isValidSp2dLock(d) {
+      return d.keys().hasAll(['noSp2d', 'kodeOpd', 'isLocked', 'lockedBy', 'lockedReason', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['noSp2d', 'kodeOpd', 'isLocked', 'lockedBy', 'lockedReason', 'createdAt', 'updatedAt'])
+        && validStr(d.noSp2d, 1, 120)
+        && validStr(d.kodeOpd, 1, 80)
+        && d.isLocked is bool
+        && validStr(d.lockedBy, 1, 128)
+        && validStr(d.lockedReason, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidBaRekon(d) {
+      return d.keys().hasAll([
+          'nomorBa', 'judul', 'tanggalBa', 'bulan', 'tahun', 'kodeOpd', 'namaOpd',
+          'statusBa', 'jumlahBaris', 'jumlahSamaOtomatis', 'jumlahSelisih', 'totalNilai',
+          'penandatanganOpd', 'penandatanganPerbend', 'penandatanganKasda', 'penandatanganAdmin',
+          'catatan', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'nomorBa', 'judul', 'tanggalBa', 'bulan', 'tahun', 'kodeOpd', 'namaOpd',
+          'statusBa', 'jumlahBaris', 'jumlahSamaOtomatis', 'jumlahSelisih', 'totalNilai',
+          'penandatanganOpd', 'penandatanganPerbend', 'penandatanganKasda', 'penandatanganAdmin',
+          'catatan', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && validStr(d.nomorBa, 1, 120)
+        && validStr(d.judul, 1, 200)
+        && validStr(d.tanggalBa, 1, 40)
+        && validStr(d.bulan, 1, 40)
+        && validOptNum(d.tahun) && d.tahun >= 2000 && d.tahun <= 2100
+        && validStr(d.kodeOpd, 0, 80)
+        && validStr(d.namaOpd, 0, 200)
+        && d.statusBa in ['DRAFT', 'FINAL']
+        && validOptNum(d.jumlahBaris) && d.jumlahBaris >= 0
+        && validOptNum(d.jumlahSamaOtomatis) && d.jumlahSamaOtomatis >= 0
+        && validOptNum(d.jumlahSelisih) && d.jumlahSelisih >= 0
+        && validOptNum(d.totalNilai)
+        && validStr(d.penandatanganOpd, 0, 150)
+        && validStr(d.penandatanganPerbend, 0, 150)
+        && validStr(d.penandatanganKasda, 0, 150)
+        && validStr(d.penandatanganAdmin, 0, 150)
+        && validStr(d.catatan, 0, 1000)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidBaRekonItem(d) {
+      return d.keys().hasAll([
+          'realisasiId', 'noSp2d', 'bulan', 'kodeOpd', 'namaOpd',
+          'kodeSubKeg', 'namaSubKeg', 'kodeAkun', 'namaAkun',
+          'nilaiRealisasi', 'dpaSumberDana', 'sumberDanaOpd', 'sumberDanaPerbend',
+          'sumberDanaKasda', 'sumberDanaFinal', 'statusRekon', 'alasanRekon', 'createdAt'
+        ])
+        && d.keys().hasOnly([
+          'realisasiId', 'noSp2d', 'bulan', 'kodeOpd', 'namaOpd',
+          'kodeSubKeg', 'namaSubKeg', 'kodeAkun', 'namaAkun',
+          'nilaiRealisasi', 'dpaSumberDana', 'sumberDanaOpd', 'sumberDanaPerbend',
+          'sumberDanaKasda', 'sumberDanaFinal', 'statusRekon', 'alasanRekon', 'createdAt'
+        ])
+        && isValidId(d.realisasiId)
+        && validStr(d.noSp2d, 1, 120)
+        && validStr(d.bulan, 1, 20)
+        && validStr(d.kodeOpd, 1, 80)
+        && validStr(d.namaOpd, 0, 200)
+        && validStr(d.kodeSubKeg, 0, 100)
+        && validStr(d.namaSubKeg, 0, 300)
+        && validStr(d.kodeAkun, 0, 100)
+        && validStr(d.namaAkun, 0, 300)
+        && validOptNum(d.nilaiRealisasi)
+        && validStr(d.dpaSumberDana, 0, 400)
+        && validStr(d.sumberDanaOpd, 0, 200)
+        && validStr(d.sumberDanaPerbend, 0, 200)
+        && validStr(d.sumberDanaKasda, 0, 200)
+        && validStr(d.sumberDanaFinal, 0, 200)
+        && validStr(d.statusRekon, 1, 40)
+        && validStr(d.alasanRekon, 0, 500)
+        && d.createdAt == request.time;
+    }
+
+    function isValidRiwayat(d) {
+      return d.keys().hasAll([
+          'realisasiId', 'noSp2d', 'kodeOpd', 'aksi', 'levelPengisian',
+          'nilaiLama', 'nilaiBaru', 'catatan', 'actorUid', 'actorName', 'actorRole', 'createdAt'
+        ])
+        && d.keys().hasOnly([
+          'realisasiId', 'noSp2d', 'kodeOpd', 'aksi', 'levelPengisian',
+          'nilaiLama', 'nilaiBaru', 'catatan', 'actorUid', 'actorName', 'actorRole', 'createdAt'
+        ])
+        && validStr(d.realisasiId, 0, 128)
+        && validStr(d.noSp2d, 0, 120)
+        && validStr(d.kodeOpd, 0, 80)
+        && d.aksi in ['ISI_OPD', 'ISI_PERBEND', 'ISI_KASDA', 'FINAL_OTOMATIS', 'KEPUTUSAN_REKON', 'KUNCI_SP2D', 'BUKA_KUNCI', 'BA_REKON', 'IMPOR_DATA']
+        && d.levelPengisian in ['SP2D', 'SUB_KEGIATAN', 'REKENING', 'SISTEM']
+        && validStr(d.nilaiLama, 0, 200)
+        && validStr(d.nilaiBaru, 0, 200)
+        && validStr(d.catatan, 0, 500)
+        && isValidId(d.actorUid)
+        && d.actorUid == request.auth.uid
+        && validStr(d.actorName, 1, 150)
+        && validStr(d.actorRole, 1, 30)
+        && d.createdAt == request.time;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // Trusted Admin markers
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(uid) && isValidAdminMarker(incoming(), uid);
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // User Profiles (PII email strictly restricted to owner or admin)
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && validTimeCreate(incoming())
+        && (
+          (isOwner(uid) && incoming().role == 'pending' && incoming().kodeOpd == '' && incoming().namaOpd == '' && incoming().email == request.auth.token.email)
+          || isAdmin()
+        );
+      allow update: if isVerified()
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && validTimeUpdate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && (
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          || (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'kodeOpd', 'namaOpd', 'displayName', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // OPD Master list (no PII)
+    match /opdList/{opdId} {
+      allow get: if isActiveUser() && isValidId(opdId);
+      allow list: if isStaffAllOpd() || (isOpd() && resource.data.kodeOpd == userKodeOpd());
+      allow create: if isAdmin() && isValidId(opdId) && isValidOpdItem(incoming()) && validTimeCreate(incoming());
+      allow update: if isAdmin()
+        && isValidId(opdId)
+        && isValidOpdItem(incoming())
+        && validTimeUpdate(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['kodeOpd', 'namaOpd', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(opdId);
+    }
+
+    // Master unique DPA funding source names (non-PII reference catalog for dropdowns)
+    match /masterSumberDana/{sourceId} {
+      allow get: if isActiveUser() && isValidId(sourceId);
+      allow list: if isActiveUser() && resource.data.tahun >= 2000;
+      allow create: if isAdmin() && isValidId(sourceId) && isValidMasterSumberDana(incoming()) && validTimeCreate(incoming());
+      allow update: if isAdmin()
+        && isValidId(sourceId)
+        && isValidMasterSumberDana(incoming())
+        && validTimeUpdate(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['namaSumber', 'tahun', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(sourceId);
+    }
+
+    // DPA Reference Items (imported by admin; OPD only reads own OPD)
+    match /dpaItems/{dpaId} {
+      allow get: if isValidId(dpaId) && (isStaffAllOpd() || (isOpd() && existing().kodeOpd == userKodeOpd()));
+      allow list: if isStaffAllOpd() || (isOpd() && resource.data.kodeOpd == userKodeOpd());
+      allow create: if isAdmin() && isValidId(dpaId) && isValidDpaItem(incoming()) && validTimeCreate(incoming());
+      allow update: if isAdmin()
+        && isValidId(dpaId)
+        && isValidDpaItem(incoming())
+        && validTimeUpdate(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kodeOpd', 'namaOpd', 'kodeSubKeg', 'namaSubKeg',
+          'kodeAkun', 'namaAkun', 'sumberDana', 'pagu', 'tahun', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(dpaId);
+    }
+
+    // Realisasi SP2D items
+    match /realisasi/{realisasiId} {
+      allow get: if isValidId(realisasiId) && (isStaffAllOpd() || (isOpd() && existing().kodeOpd == userKodeOpd()));
+      allow list: if isStaffAllOpd() || (isOpd() && resource.data.kodeOpd == userKodeOpd());
+      allow create: if isAdmin() && isValidId(realisasiId) && isValidRealisasi(incoming()) && validTimeCreate(incoming());
+      allow update: if isVerified()
+        && isValidId(realisasiId)
+        && isValidRealisasi(incoming())
+        && validTimeUpdate(incoming())
+        && (
+          // Tier 1: Admin full edit / lock / override / re-import
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'tanggalSp2d', 'bulan', 'bulanIndex', 'tahun', 'namaOpd',
+            'kodeSubKeg', 'namaSubKeg', 'kodeAkun', 'namaAkun', 'uraian',
+            'nilaiRealisasi', 'dpaSumberDana', 'dpaSources',
+            'sumberDanaOpd', 'sumberDanaPerbend', 'sumberDanaKasda', 'sumberDanaFinal',
+            'statusRekon', 'isLocked', 'baRekonId', 'catatanRekon',
+            'opdUpdatedBy', 'perbendUpdatedBy', 'kasdaUpdatedBy', 'rekonUpdatedBy',
+            'updatedAt'
+          ]))
+          ||
+          // Tier 2a: OPD updates ONLY sumberDanaOpd when unlocked, not terminal FINAL_REKON, and owns kodeOpd
+          (isOpd()
+            && existing().kodeOpd == userKodeOpd()
+            && existing().isLocked == false
+            && existing().statusRekon != 'FINAL_REKON'
+            && incoming().opdUpdatedBy == request.auth.uid
+            && incoming().statusRekon != 'FINAL_REKON'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'sumberDanaOpd', 'statusRekon', 'sumberDanaFinal', 'opdUpdatedBy', 'updatedAt'
+            ]))
+          ||
+          // Tier 2b: Perbend updates ONLY sumberDanaPerbend when unlocked & not terminal FINAL_REKON
+          (isPerbend()
+            && existing().isLocked == false
+            && existing().statusRekon != 'FINAL_REKON'
+            && incoming().perbendUpdatedBy == request.auth.uid
+            && incoming().statusRekon != 'FINAL_REKON'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'sumberDanaPerbend', 'statusRekon', 'sumberDanaFinal', 'perbendUpdatedBy', 'updatedAt'
+            ]))
+          ||
+          // Tier 2c: Kasda updates ONLY sumberDanaKasda when unlocked & not terminal FINAL_REKON
+          (isKasda()
+            && existing().isLocked == false
+            && existing().statusRekon != 'FINAL_REKON'
+            && incoming().kasdaUpdatedBy == request.auth.uid
+            && incoming().statusRekon != 'FINAL_REKON'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'sumberDanaKasda', 'statusRekon', 'sumberDanaFinal', 'kasdaUpdatedBy', 'updatedAt'
+            ]))
+          ||
+          // Tier 3: Reconciliation decision (NEVER modifies role submissions!)
+          (isStaffAllOpd()
+            && existing().statusRekon == 'PERLU_REKON'
+            && incoming().statusRekon == 'FINAL_REKON'
+            && incoming().rekonUpdatedBy == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'sumberDanaFinal', 'statusRekon', 'baRekonId', 'catatanRekon', 'rekonUpdatedBy', 'updatedAt'
+            ]))
+          ||
+          // Tier 4: Lock SP2D by Perbend or Kasda (only locking; Admin can unlock)
+          ((isPerbend() || isKasda())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isLocked', 'updatedAt'])
+            && incoming().isLocked == true)
+        );
+      allow delete: if isAdmin() && isValidId(realisasiId);
+    }
+
+    // SP2D Locks registry
+    match /sp2dLocks/{lockId} {
+      allow get: if isValidId(lockId) && (isStaffAllOpd() || (isOpd() && existing().kodeOpd == userKodeOpd()));
+      allow list: if isStaffAllOpd() || (isOpd() && resource.data.kodeOpd == userKodeOpd());
+      allow create: if isStaffAllOpd()
+        && isValidId(lockId)
+        && isValidSp2dLock(incoming())
+        && validTimeCreate(incoming())
+        && incoming().lockedBy == request.auth.uid;
+      allow update: if isValidId(lockId)
+        && isValidSp2dLock(incoming())
+        && validTimeUpdate(incoming())
+        && incoming().noSp2d == existing().noSp2d
+        && incoming().kodeOpd == existing().kodeOpd
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isLocked', 'lockedBy', 'lockedReason', 'updatedAt']))
+          || ((isPerbend() || isKasda())
+            && incoming().isLocked == true
+            && incoming().lockedBy == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isLocked', 'lockedBy', 'lockedReason', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(lockId);
+    }
+
+    // Berita Acara Rekonsiliasi
+    match /baRekon/{baId} {
+      allow get: if isValidId(baId) && (isStaffAllOpd() || (isOpd() && existing().kodeOpd == userKodeOpd()));
+      allow list: if isStaffAllOpd() || (isOpd() && resource.data.kodeOpd == userKodeOpd());
+      allow create: if isStaffAllOpd()
+        && isValidId(baId)
+        && isValidBaRekon(incoming())
+        && validTimeCreate(incoming())
+        && incoming().createdBy == request.auth.uid;
+      allow update: if isStaffAllOpd()
+        && isValidId(baId)
+        && isValidBaRekon(incoming())
+        && validTimeUpdate(incoming())
+        && incoming().createdBy == existing().createdBy
+        && (
+          isAdmin()
+          || (existing().statusBa != 'FINAL'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'statusBa', 'penandatanganOpd', 'penandatanganPerbend',
+              'penandatanganKasda', 'penandatanganAdmin', 'catatan', 'updatedAt'
+            ]))
+        );
+      allow delete: if isAdmin() && isValidId(baId);
+
+      // Immutable BA Rekon snapshot items
+      match /items/{itemId} {
+        allow get: if isValidId(baId) && isValidId(itemId)
+          && (isStaffAllOpd() || (isOpd() && existing().kodeOpd == userKodeOpd()));
+        allow list: if isStaffAllOpd() || (isOpd() && resource.data.kodeOpd == userKodeOpd());
+        allow create: if isStaffAllOpd()
+          && isValidId(baId)
+          && isValidId(itemId)
+          && isValidBaRekonItem(incoming())
+          && exists(/databases/$(database)/documents/baRekon/$(baId));
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // Append-only Audit Trail History
+    match /riwayat/{logId} {
+      allow get: if isValidId(logId) && (isStaffAllOpd() || (isOpd() && existing().kodeOpd == userKodeOpd()));
+      allow list: if isStaffAllOpd() || (isOpd() && resource.data.kodeOpd == userKodeOpd());
+      allow create: if isActiveUser()
+        && isValidId(logId)
+        && isValidRiwayat(incoming())
+        && (isStaffAllOpd() || (isOpd() && incoming().kodeOpd == userKodeOpd()));
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
