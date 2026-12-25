@@ -4,15 +4,19 @@ import type {
   BaRekonItem,
   DpaItem,
   InputLevel,
+  LocalAccountRole,
   LocalAccountSummary,
   MasterSumberDana,
   OpdItem,
   RealisasiItem,
+  RegisterSp2dItem,
+  RegisterSp2dSummary,
   RiwayatLog,
+  UnmatchedRealisasiSp2d,
   UserProfile,
   UserRole,
 } from '../types';
-import type { ParsedDpaRow, ParsedRealisasiRow } from './excelEngine';
+import type { ParsedDpaRow, ParsedRealisasiRow, ParsedRegisterSp2dRow } from './excelEngine';
 
 async function readJson<T>(res: Response): Promise<T> {
   let payload: unknown = null;
@@ -32,14 +36,15 @@ async function readJson<T>(res: Response): Promise<T> {
 }
 
 export interface WorkspacePayload {
-  opdList: OpdItem[];
+  opdList?: OpdItem[];
   allOpdOptions?: OpdItem[];
-  masterSources: MasterSumberDana[];
-  dpaItems: DpaItem[];
-  realisasi: RealisasiItem[];
-  baList: BaRekon[];
-  riwayat: RiwayatLog[];
-  users: UserProfile[];
+  masterSources?: MasterSumberDana[];
+  dpaItems?: DpaItem[];
+  realisasi?: RealisasiItem[];
+  baList?: BaRekon[];
+  riwayat?: RiwayatLog[];
+  riwayatTotal?: number;
+  users?: UserProfile[];
 }
 
 export async function loginWithLocalAccount(
@@ -59,8 +64,9 @@ export async function logoutLocalAccount(): Promise<void> {
   await readJson(res);
 }
 
-export async function listLocalAccounts(): Promise<LocalAccountSummary[]> {
-  const res = await authFetch('/api/admin/local-accounts');
+export async function listLocalAccounts(scope?: 'cermat'): Promise<LocalAccountSummary[]> {
+  const qs = scope ? `?scope=${encodeURIComponent(scope)}` : '';
+  const res = await authFetch(`/api/admin/local-accounts${qs}`);
   const data = await readJson<{ accounts: LocalAccountSummary[] }>(res);
   return data.accounts;
 }
@@ -69,7 +75,7 @@ export async function upsertLocalAccount(payload: {
   username: string;
   password: string;
   displayName?: string;
-  role: 'opd' | 'perbend' | 'kasda';
+  role: LocalAccountRole;
   kodeOpd?: string;
 }): Promise<LocalAccountSummary> {
   const res = await authFetch('/api/admin/local-accounts', {
@@ -111,6 +117,14 @@ export async function deleteLocalAccount(id: string): Promise<void> {
   await readJson(res);
 }
 
+export async function fetchPublicYears(): Promise<{
+  years: number[];
+  latestDataYear: number | null;
+}> {
+  const res = await fetch('/api/public/years');
+  return readJson(res);
+}
+
 export async function fetchMe(): Promise<UserProfile> {
   const res = await authFetch('/api/me');
   const data = await readJson<{ profile: UserProfile }>(res);
@@ -132,9 +146,46 @@ export async function updateMyProfile(payload: {
   return data.profile;
 }
 
-export async function fetchWorkspace(): Promise<WorkspacePayload> {
-  const res = await authFetch('/api/workspace');
+export async function fetchWorkspace(include?: string[], tahun?: string): Promise<WorkspacePayload> {
+  const params = new URLSearchParams();
+  if (include && include.length) params.set('include', include.join(','));
+  if (tahun && tahun.trim() && tahun.trim().toUpperCase() !== 'ALL') {
+    params.set('tahun', tahun.trim());
+  }
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const res = await authFetch(`/api/workspace${qs}`);
   return readJson<WorkspacePayload>(res);
+}
+
+export async function fetchWorkspaceVersion(): Promise<{
+  version: string;
+  dpaSignature: string;
+  riwayatTotal: number;
+  serverTime: string;
+}> {
+  const res = await authFetch('/api/workspace/version');
+  return readJson(res);
+}
+
+export async function fetchRiwayatPage(params: {
+  page?: number;
+  pageSize?: number;
+  aksi?: string;
+  search?: string;
+}): Promise<{ items: RiwayatLog[]; total: number; page: number; pageSize: number }> {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set('page', String(params.page));
+  if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+  if (params.aksi && params.aksi !== 'ALL') qs.set('aksi', params.aksi);
+  if (params.search?.trim()) qs.set('search', params.search.trim());
+  const res = await authFetch(`/api/riwayat?${qs.toString()}`);
+  return readJson(res);
+}
+
+export async function fetchAllRiwayatForExport(): Promise<RiwayatLog[]> {
+  const res = await authFetch('/api/riwayat?all=true');
+  const data = await readJson<{ items: RiwayatLog[] }>(res);
+  return data.items;
 }
 
 export async function listUsers(): Promise<UserProfile[]> {
@@ -157,12 +208,40 @@ export async function updateUserRole(
   await readJson(res);
 }
 
+export type DpaImportMode = 'PARTIAL' | 'SYNC_OPD' | 'SYNC_YEAR';
+
 export async function importDpaToDb(
   rows: ParsedDpaRow[],
   opds: { id: string; kodeOpd: string; namaOpd: string }[],
   sources: { id: string; namaSumber: string; tahun: number }[],
+  options: {
+    mode: DpaImportMode;
+    tahun: number;
+    syncOpenRealisasi?: boolean;
+  },
   onProgress?: (text: string) => void,
-): Promise<{ dpaCount: number; dpaNew: number; dpaUpdated: number; opdCount: number; sourceCount: number }> {
+): Promise<{
+  dpaCount: number;
+  dpaNew: number;
+  dpaUpdated: number;
+  dpaDeleted: number;
+  paguBefore: number;
+  paguAfter: number;
+  refreshedRealisasiCount: number;
+  opdCount: number;
+  sourceCount: number;
+}> {
+  const opdCodes = Array.from(new Set(rows.map((r) => r.kodeOpd).filter(Boolean)));
+  const scopeRes = await authFetch('/api/import/dpa/scope-stats', {
+    method: 'POST',
+    body: JSON.stringify({
+      tahun: options.tahun,
+      mode: options.mode,
+      opdCodes,
+    }),
+  });
+  const scopeBefore = await readJson<{ rowCount: number; totalPagu: number }>(scopeRes);
+
   const chunkSize = 2000;
   let totalNew = 0;
   let totalUpdated = 0;
@@ -179,6 +258,7 @@ export async function importDpaToDb(
         rows: slice,
         opds: isFirst ? opds : [],
         sources: isFirst ? sources : [],
+        skipLog: true,
       }),
     });
     const out = await readJson<{ dpaNew: number; dpaUpdated: number }>(res);
@@ -186,10 +266,38 @@ export async function importDpaToDb(
     totalUpdated += out.dpaUpdated;
   }
 
+  onProgress?.('Menyelaraskan data DPA pergeseran dan menyegarkan pembanding realisasi terbuka...');
+  const finRes = await authFetch('/api/import/dpa/finalize', {
+    method: 'POST',
+    body: JSON.stringify({
+      mode: options.mode,
+      tahun: options.tahun,
+      importedIds: rows.map((r) => r.id),
+      opdCodes,
+      dpaNew: totalNew,
+      dpaUpdated: totalUpdated,
+      paguBefore: scopeBefore.totalPagu,
+      rowCountBefore: scopeBefore.rowCount,
+      syncOpenRealisasi: options.syncOpenRealisasi !== false,
+      sourceCount: sources.length,
+      opdCount: opds.length,
+    }),
+  });
+  const fin = await readJson<{
+    dpaDeleted: number;
+    paguBefore: number;
+    paguAfter: number;
+    refreshedRealisasiCount: number;
+  }>(finRes);
+
   return {
     dpaCount: rows.length,
     dpaNew: totalNew,
     dpaUpdated: totalUpdated,
+    dpaDeleted: fin.dpaDeleted,
+    paguBefore: fin.paguBefore,
+    paguAfter: fin.paguAfter,
+    refreshedRealisasiCount: fin.refreshedRealisasiCount,
     opdCount: opds.length,
     sourceCount: sources.length,
   };
@@ -243,6 +351,18 @@ export async function submitRoleFundingSource(
       level,
       catatan,
     }),
+  });
+  return readJson(res);
+}
+
+export async function submitRoleBulkFundingSources(
+  items: Array<{ ids: string[]; sumberDana: string }>,
+  level: InputLevel = 'SISTEM',
+  catatan = '',
+): Promise<{ updated: number; skippedLocked: number; autoFinalCount: number; autoBaCount?: number }> {
+  const res = await authFetch('/api/realisasi/submit-role-bulk', {
+    method: 'POST',
+    body: JSON.stringify({ items, level, catatan }),
   });
   return readJson(res);
 }
@@ -336,11 +456,24 @@ export async function listBaRekonItems(baId: string): Promise<BaRekonItem[]> {
   return data.items;
 }
 
-export async function finalizeBaRekon(baId: string): Promise<void> {
+export async function finalizeBaRekon(
+  baId: string,
+): Promise<{ ok: boolean; finalized: boolean; persetujuanRoles: string[] }> {
   const res = await authFetch(`/api/ba-rekon/${encodeURIComponent(baId)}/finalize`, {
     method: 'POST',
   });
-  await readJson(res);
+  return readJson(res);
+}
+
+export async function rejectFinalizeBaRekon(
+  baId: string,
+  alasan = '',
+): Promise<{ rejected: boolean }> {
+  const res = await authFetch(`/api/ba-rekon/${encodeURIComponent(baId)}/reject-finalize`, {
+    method: 'POST',
+    body: JSON.stringify({ alasan }),
+  });
+  return readJson(res);
 }
 
 export async function proposeDeleteBaDraft(
@@ -396,4 +529,58 @@ export async function deleteRealisasiByIds(ids: string[], label: string): Promis
 export async function clearAllImportedData(): Promise<Record<string, number>> {
   const res = await authFetch('/api/admin/clear-all', { method: 'POST' });
   return readJson(res);
+}
+
+export interface RegisterSp2dResponse {
+  items: RegisterSp2dItem[];
+  summary: RegisterSp2dSummary;
+  unmatchedRealisasiSp2d: UnmatchedRealisasiSp2d[];
+}
+
+export async function fetchRegisterSp2d(tahun?: number | string): Promise<RegisterSp2dResponse> {
+  const qs =
+    tahun !== undefined && String(tahun).trim() && String(tahun).toUpperCase() !== 'ALL'
+      ? `?tahun=${encodeURIComponent(String(tahun).trim())}`
+      : '';
+  const res = await authFetch(`/api/register-sp2d${qs}`);
+  return readJson<RegisterSp2dResponse>(res);
+}
+
+export async function importRegisterSp2dToDb(
+  rows: ParsedRegisterSp2dRow[],
+  skipExisting: boolean,
+  onProgress?: (text: string) => void,
+): Promise<{ inserted: number; updated: number; skipped: number }> {
+  const CHUNK = 500;
+  let inserted = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const chunk = rows.slice(i, i + CHUNK);
+    const isLast = i + CHUNK >= rows.length;
+    onProgress?.(
+      `Menyimpan Register SP2D ${Math.min(i + chunk.length, rows.length).toLocaleString('id-ID')} / ${rows.length.toLocaleString('id-ID')}...`,
+    );
+    const res = await authFetch('/api/import/register-sp2d', {
+      method: 'POST',
+      body: JSON.stringify({
+        rows: chunk,
+        skipExisting,
+        writeAuditLog: isLast,
+      }),
+    });
+    const part = await readJson<{ inserted: number; updated: number; skipped: number }>(res);
+    inserted += part.inserted;
+    updated += part.updated;
+    skipped += part.skipped;
+  }
+
+  return { inserted, updated, skipped };
+}
+
+export async function deleteRegisterSp2d(tahun?: number): Promise<{ deleted: number }> {
+  const qs = tahun && Number.isFinite(tahun) ? `?tahun=${encodeURIComponent(String(tahun))}` : '';
+  const res = await authFetch(`/api/register-sp2d${qs}`, { method: 'DELETE' });
+  return readJson<{ deleted: number }>(res);
 }

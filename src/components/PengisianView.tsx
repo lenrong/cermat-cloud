@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Lock, Unlock, Search, Check, AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
+import { Lock, Unlock, Search, Check, AlertCircle, ChevronDown, ChevronRight, Sparkles, CheckSquare, Square } from 'lucide-react';
 import {
   MONTHS,
   STATUS_LABELS,
@@ -23,6 +23,11 @@ interface PengisianViewProps {
     level: InputLevel,
     catatan: string,
   ) => Promise<{ updated: number; skippedLocked: number; autoFinalCount: number }>;
+  onSubmitBulkSources: (
+    items: Array<{ ids: string[]; sumberDana: string }>,
+    level: InputLevel,
+    catatan: string,
+  ) => Promise<{ updated: number; skippedLocked: number; autoFinalCount: number }>;
   onToggleLock: (rows: RealisasiItem[], lock: boolean, reason: string) => Promise<void>;
 }
 
@@ -39,15 +44,21 @@ export function PengisianView({
   opdList,
   masterSources,
   onSubmitSource,
+  onSubmitBulkSources,
   onToggleLock,
 }: PengisianViewProps) {
   const [level, setLevel] = useState<InputLevel>('SP2D');
+  const [tahunFilter, setTahunFilter] = useState<string>('ALL');
   const [bulanFilter, setBulanFilter] = useState<string>('ALL');
   const [opdFilter, setOpdFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [kelengkapanFilter, setKelengkapanFilter] = useState<string>('ALL');
   const [search, setSearch] = useState<string>('');
   const [selections, setSelections] = useState<Record<string, string>>({});
   const [catatanMap, setCatatanMap] = useState<Record<string, string>>({});
+  const [selectedGroupKeys, setSelectedGroupKeys] = useState<Record<string, boolean>>({});
+  const [batchSource, setBatchSource] = useState<string>('');
+  const [batchCatatan, setBatchCatatan] = useState<string>('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [page, setPage] = useState(1);
@@ -56,7 +67,8 @@ export function PengisianView({
   const PAGE_SIZE = 30;
   useEffect(() => {
     setPage(1);
-  }, [level, bulanFilter, opdFilter, statusFilter, search]);
+    setSelectedGroupKeys({});
+  }, [level, tahunFilter, bulanFilter, opdFilter, statusFilter, kelengkapanFilter, search]);
 
   function toggleExpand(key: string) {
     setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -74,24 +86,50 @@ export function PengisianView({
   const canLock = profile.role === 'admin' || profile.role === 'perbend' || profile.role === 'kasda';
   const canUnlock = profile.role === 'admin';
 
+  const yearOptions = useMemo(() => {
+    const set = new Set<number>();
+    for (const r of realisasi) if (r.tahun) set.add(r.tahun);
+    return Array.from(set).sort((a, b) => b - a);
+  }, [realisasi]);
+
   const allMasterNames = useMemo(
     () => Array.from(new Set(masterSources.map((m) => m.namaSumber))).sort((a, b) => a.localeCompare(b)),
     [masterSources],
   );
 
+  const roleCurrentVal = (r: RealisasiItem): string => {
+    if (profile.role === 'opd') return r.sumberDanaOpd;
+    if (profile.role === 'perbend') return r.sumberDanaPerbend;
+    if (profile.role === 'kasda') return r.sumberDanaKasda;
+    return r.sumberDanaFinal;
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return realisasi.filter((r) => {
+      if (tahunFilter !== 'ALL' && String(r.tahun) !== tahunFilter) return false;
       if (bulanFilter !== 'ALL' && r.bulan !== bulanFilter) return false;
       if (opdFilter !== 'ALL' && r.kodeOpd !== opdFilter) return false;
       if (statusFilter !== 'ALL' && r.statusRekon !== statusFilter) return false;
+
+      if (kelengkapanFilter === 'UNFILLED_BY_ME') {
+        if (roleCurrentVal(r).trim()) return false;
+      } else if (kelengkapanFilter === 'FILLED_BY_ME') {
+        if (!roleCurrentVal(r).trim()) return false;
+      } else if (kelengkapanFilter === 'DPA_NOT_IN_DPA') {
+        if (r.dpaSources.length > 0) return false;
+      } else if (kelengkapanFilter === 'DPA_MISMATCH') {
+        const valToCheck = canFill ? roleCurrentVal(r).trim() : r.sumberDanaFinal.trim();
+        if (!valToCheck || r.dpaSources.length === 0 || r.dpaSources.includes(valToCheck)) return false;
+      }
+
       if (q) {
         const hay = `${r.noSp2d} ${r.noSpm || ''} ${r.tanggalSp2d || ''} ${r.tanggalTransfer || ''} ${r.kodeOpd} ${r.namaOpd} ${r.kodeSubKeg} ${r.namaSubKeg} ${r.kodeAkun} ${r.namaAkun} ${r.uraian}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [realisasi, bulanFilter, opdFilter, statusFilter, search]);
+  }, [realisasi, tahunFilter, bulanFilter, opdFilter, statusFilter, kelengkapanFilter, search, profile.role, canFill]);
 
   const grouped = useMemo(() => {
     if (level === 'REKENING') {
@@ -99,7 +137,7 @@ export function PengisianView({
         key: r.id,
         title: r.noSp2d,
         subtitle: `${r.kodeSubKeg} ${r.namaSubKeg} · ${r.kodeAkun} ${r.namaAkun}`,
-        meta: `${r.bulan} · ${r.namaOpd}`,
+        meta: `${r.bulan} ${r.tahun} · ${r.namaOpd}`,
         rows: [r],
         totalNilai: r.nilaiRealisasi,
         allLocked: r.isLocked,
@@ -130,7 +168,7 @@ export function PengisianView({
           level === 'SP2D'
             ? `${first.namaOpd} · ${rows.length} baris rekening`
             : `${first.namaOpd} · ${new Set(rows.map((x) => x.noSp2d)).size} SP2D · ${rows.length} baris`,
-        meta: `${Array.from(new Set(rows.map((x) => x.bulan))).join(', ')}`,
+        meta: `${Array.from(new Set(rows.map((x) => `${x.bulan} ${x.tahun}`))).join(', ')}`,
         rows,
         totalNilai: rows.reduce((s, x) => s + x.nilaiRealisasi, 0),
         allLocked: rows.every((x) => x.isLocked),
@@ -140,12 +178,22 @@ export function PengisianView({
     });
   }, [filtered, level]);
 
-  const roleCurrentVal = (r: RealisasiItem): string => {
-    if (profile.role === 'opd') return r.sumberDanaOpd;
-    if (profile.role === 'perbend') return r.sumberDanaPerbend;
-    if (profile.role === 'kasda') return r.sumberDanaKasda;
-    return r.sumberDanaFinal;
-  };
+  const singleDpaEligibleRows = useMemo(() => {
+    if (!canFill) return [];
+    return filtered.filter(
+      (r) =>
+        !r.isLocked &&
+        r.statusRekon !== 'FINAL_REKON' &&
+        !roleCurrentVal(r).trim() &&
+        r.dpaSources.length === 1,
+    );
+  }, [filtered, canFill, profile.role]);
+
+  const selectedGroups = useMemo(
+    () => grouped.filter((g) => selectedGroupKeys[g.key] && !g.allLocked && !g.allFinalRekon),
+    [grouped, selectedGroupKeys],
+  );
+  const selectedRowsFlat = useMemo(() => selectedGroups.flatMap((g) => g.rows), [selectedGroups]);
 
   async function handleSaveGroup(groupKey: string, rows: RealisasiItem[]) {
     const val = selections[groupKey] || '';
@@ -164,6 +212,65 @@ export function PengisianView({
       setCatatanMap((prev) => ({ ...prev, [groupKey]: '' }));
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pilihan sumber dana.' });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleBatchSaveSelected() {
+    if (!selectedRowsFlat.length) {
+      setFeedback({ type: 'err', text: 'Centang minimal satu kelompok transaksi yang dapat diubah.' });
+      return;
+    }
+    if (!batchSource) {
+      setFeedback({ type: 'err', text: 'Pilih sumber dana untuk diterapkan ke kelompok terpilih.' });
+      return;
+    }
+    setBusyKey('BATCH_SELECTED');
+    setFeedback(null);
+    try {
+      const res = await onSubmitSource(
+        selectedRowsFlat,
+        batchSource,
+        level,
+        batchCatatan.trim() || `Pengisian massal (${selectedGroups.length} kelompok)`,
+      );
+      const parts = [`${res.updated} baris pada ${selectedGroups.length} kelompok tersimpan`];
+      if (res.autoFinalCount > 0) parts.push(`${res.autoFinalCount} otomatis Final`);
+      if (res.skippedLocked > 0) parts.push(`${res.skippedLocked} dilewati`);
+      setFeedback({ type: 'ok', text: `${parts.join(' · ')}.` });
+      setSelectedGroupKeys({});
+      setBatchCatatan('');
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pengisian massal.' });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleAutoFillSingleDpa() {
+    if (!singleDpaEligibleRows.length) return;
+    const bySource = new Map<string, string[]>();
+    for (const r of singleDpaEligibleRows) {
+      const sd = r.dpaSources[0];
+      if (!sd) continue;
+      const list = bySource.get(sd) || [];
+      list.push(r.id);
+      bySource.set(sd, list);
+    }
+    const batches = Array.from(bySource.entries()).map(([sumberDana, ids]) => ({ ids, sumberDana }));
+    if (!batches.length) return;
+
+    setBusyKey('AUTO_DPA');
+    setFeedback(null);
+    try {
+      const res = await onSubmitBulkSources(batches, 'SISTEM', 'Pengisian otomatis berbasis sumber dana tunggal DPA');
+      const parts = [`${res.updated.toLocaleString('id-ID')} baris berhasil diisi otomatis sesuai DPA tunggal`];
+      if (res.autoFinalCount > 0) parts.push(`${res.autoFinalCount.toLocaleString('id-ID')} otomatis Final`);
+      if (res.skippedLocked > 0) parts.push(`${res.skippedLocked} dilewati`);
+      setFeedback({ type: 'ok', text: `${parts.join(' · ')}.` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengisi otomatis dari DPA.' });
     } finally {
       setBusyKey(null);
     }
@@ -221,57 +328,149 @@ export function PengisianView({
       </div>
 
       {/* Filters toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari nomor SP2D, nomor SPM, keterangan dokumen, sub kegiatan, atau rekening..."
-            className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-          />
-        </div>
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari nomor SP2D, nomor SPM, keterangan dokumen, sub kegiatan, atau rekening..."
+              className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+            />
+          </div>
 
-        <select
-          value={bulanFilter}
-          onChange={(e) => setBulanFilter(e.target.value)}
-          className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-        >
-          <option value="ALL">Semua Bulan</option>
-          {MONTHS.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
-
-        {profile.role !== 'opd' && (
           <select
-            value={opdFilter}
-            onChange={(e) => setOpdFilter(e.target.value)}
-            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg max-w-[240px] focus:outline-none focus:border-blue-600"
+            value={tahunFilter}
+            onChange={(e) => setTahunFilter(e.target.value)}
+            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
           >
-            <option value="ALL">Semua Perangkat Daerah</option>
-            {opdList.map((o) => (
-              <option key={o.id} value={o.kodeOpd}>
-                {o.kodeOpd} - {o.namaOpd}
+            <option value="ALL">Semua Tahun</option>
+            {yearOptions.map((y) => (
+              <option key={y} value={String(y)}>
+                Tahun {y}
               </option>
             ))}
           </select>
-        )}
 
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-        >
-          <option value="ALL">Semua Status</option>
-          <option value="MENUNGGU">{STATUS_LABELS.MENUNGGU}</option>
-          <option value="PERLU_REKON">{STATUS_LABELS.PERLU_REKON}</option>
-          <option value="FINAL_OTOMATIS">{STATUS_LABELS.FINAL_OTOMATIS}</option>
-          <option value="FINAL_REKON">{STATUS_LABELS.FINAL_REKON}</option>
-        </select>
+          <select
+            value={bulanFilter}
+            onChange={(e) => setBulanFilter(e.target.value)}
+            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+          >
+            <option value="ALL">Semua Bulan</option>
+            {MONTHS.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+
+          {profile.role !== 'opd' && (
+            <select
+              value={opdFilter}
+              onChange={(e) => setOpdFilter(e.target.value)}
+              className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg max-w-[240px] focus:outline-none focus:border-blue-600"
+            >
+              <option value="ALL">Semua Perangkat Daerah</option>
+              {opdList.map((o) => (
+                <option key={o.id} value={o.kodeOpd}>
+                  {o.kodeOpd} - {o.namaOpd}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+          >
+            <option value="ALL">Semua Status</option>
+            <option value="MENUNGGU">{STATUS_LABELS.MENUNGGU}</option>
+            <option value="PERLU_REKON">{STATUS_LABELS.PERLU_REKON}</option>
+            <option value="FINAL_OTOMATIS">{STATUS_LABELS.FINAL_OTOMATIS}</option>
+            <option value="FINAL_REKON">{STATUS_LABELS.FINAL_REKON}</option>
+          </select>
+
+          <select
+            value={kelengkapanFilter}
+            onChange={(e) => setKelengkapanFilter(e.target.value)}
+            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+          >
+            <option value="ALL">Semua Kelengkapan &amp; DPA</option>
+            {canFill && <option value="UNFILLED_BY_ME">Belum Diisi Peran Saya</option>}
+            {canFill && <option value="FILLED_BY_ME">Sudah Diisi Peran Saya</option>}
+            <option value="DPA_NOT_IN_DPA">Belum Tercantum di DPA</option>
+            <option value="DPA_MISMATCH">Berbeda dengan DPA</option>
+          </select>
+        </div>
+
+        {canFill && (singleDpaEligibleRows.length > 0 || selectedGroups.length > 0) && (
+          <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            {singleDpaEligibleRows.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={busyKey === 'AUTO_DPA'}
+                  onClick={() => void handleAutoFillSingleDpa()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {busyKey === 'AUTO_DPA'
+                    ? 'Mengisi Otomatis...'
+                    : `Terapkan Sesuai DPA Tunggal (${singleDpaEligibleRows.length.toLocaleString('id-ID')} baris)`}
+                </button>
+                <span className="text-slate-500">
+                  Khusus transaksi yang belum Anda isi dan hanya memiliki 1 sumber dana pada DPA.
+                </span>
+              </div>
+            )}
+
+            {selectedGroups.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
+                <span className="text-xs font-semibold text-blue-800 whitespace-nowrap tabular-nums">
+                  {selectedGroups.length} kelompok ({selectedRowsFlat.length} baris) dipilih:
+                </span>
+                <select
+                  value={batchSource}
+                  onChange={(e) => setBatchSource(e.target.value)}
+                  className="min-w-[200px] max-w-xs px-2.5 py-1.5 text-xs bg-white border border-blue-300 rounded-lg focus:outline-none focus:border-blue-600"
+                >
+                  <option value="">-- Pilih Sumber Dana Massal --</option>
+                  {allMasterNames.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={batchCatatan}
+                  onChange={(e) => setBatchCatatan(e.target.value)}
+                  placeholder="Catatan massal (opsional)"
+                  className="w-44 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="button"
+                  disabled={busyKey === 'BATCH_SELECTED' || !batchSource}
+                  onClick={() => void handleBatchSaveSelected()}
+                  className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  {busyKey === 'BATCH_SELECTED' ? 'Menyimpan...' : 'Terapkan ke Pilihan'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedGroupKeys({})}
+                  className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg cursor-pointer"
+                >
+                  Batal Pilih
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {feedback && (
@@ -299,14 +498,37 @@ export function PengisianView({
         const safePage = Math.min(page, totalPages);
         const startIdx = (safePage - 1) * PAGE_SIZE;
         const pageGroups = grouped.slice(startIdx, startIdx + PAGE_SIZE);
+        const editablePageGroups = pageGroups.filter((g) => !g.allLocked && !g.allFinalRekon);
+        const allPageSelected =
+          editablePageGroups.length > 0 && editablePageGroups.every((g) => !!selectedGroupKeys[g.key]);
         return (
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-          <span className="tabular-nums">
-            {grouped.length === 0
-              ? '0 kelompok'
-              : `Menampilkan ${startIdx + 1}–${Math.min(startIdx + PAGE_SIZE, grouped.length)} dari ${grouped.length.toLocaleString('id-ID')} kelompok (${filtered.length.toLocaleString('id-ID')} baris rekening)`}
-          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            {canFill && editablePageGroups.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedGroupKeys((prev) => {
+                    const next = { ...prev };
+                    for (const g of editablePageGroups) {
+                      next[g.key] = !allPageSelected;
+                    }
+                    return next;
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 font-medium text-blue-700 hover:text-blue-900 cursor-pointer"
+              >
+                {allPageSelected ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+                {allPageSelected ? 'Batal Pilih Halaman Ini' : `Pilih Semua di Halaman (${editablePageGroups.length})`}
+              </button>
+            )}
+            <span className="tabular-nums">
+              {grouped.length === 0
+                ? '0 kelompok'
+                : `Menampilkan ${startIdx + 1}–${Math.min(startIdx + PAGE_SIZE, grouped.length)} dari ${grouped.length.toLocaleString('id-ID')} kelompok (${filtered.length.toLocaleString('id-ID')} baris rekening)`}
+            </span>
+          </div>
           <span>DPA sebagai pembanding · Keputusan final berdasarkan kesepakatan tiga pihak</span>
         </div>
 
@@ -320,16 +542,29 @@ export function PengisianView({
               const first = g.rows[0];
               const isLocked = g.allLocked;
               const isReadOnly = !canFill || isLocked || g.allFinalRekon;
+              const isChecked = !!selectedGroupKeys[g.key];
               const defaultVal =
                 selections[g.key] ??
                 (g.rows.every((r) => roleCurrentVal(r) === roleCurrentVal(first)) ? roleCurrentVal(first) : '');
               const extraSources = allMasterNames.filter((s) => !g.dpaMatched.includes(s));
 
               return (
-                <div key={g.key} className="p-5 space-y-3 hover:bg-slate-50/60 transition-colors">
+                <div key={g.key} className={`p-5 space-y-3 transition-colors ${isChecked ? 'bg-blue-50/40' : 'hover:bg-slate-50/60'}`}>
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
+                        {canFill && (
+                          <input
+                            type="checkbox"
+                            disabled={isReadOnly}
+                            checked={isChecked}
+                            onChange={(e) =>
+                              setSelectedGroupKeys((prev) => ({ ...prev, [g.key]: e.target.checked }))
+                            }
+                            aria-label={`Pilih ${g.title}`}
+                            className="rounded border-slate-300 text-blue-700 focus:ring-blue-600 disabled:opacity-40 cursor-pointer"
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() => toggleExpand(g.key)}

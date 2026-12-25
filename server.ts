@@ -2,7 +2,8 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { gzip } from 'node:zlib';
+import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
@@ -14,11 +15,12 @@ import {
   masterSumberDana,
   opdList,
   realisasi,
+  registerSp2d,
   riwayat,
   sp2dLocks,
   users,
 } from './src/db/schema.ts';
-import { isStaffAllOpd, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { isCermatRole, isStaffAllOpd, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
   DUMMY_PASSWORD_HASH,
   createSessionToken,
@@ -103,6 +105,14 @@ function requireStaff(req: AuthRequest, res: Response): boolean {
 function requireRealAdmin(req: AuthRequest, res: Response): boolean {
   if (!req.realProfile || req.realProfile.role !== 'admin' || req.realProfile.isLocalAccount) {
     res.status(403).json({ error: 'Akses khusus Administrator Sistem utama (Google).' });
+    return false;
+  }
+  return true;
+}
+
+function requireCermatRole(req: AuthRequest, res: Response): boolean {
+  if (!req.profile || !isCermatRole(req.profile.role)) {
+    res.status(403).json({ error: 'Akses khusus pengguna CERMAT CLOUD (Administrator, Perangkat Daerah, Perbendaharaan, atau Kas Daerah).' });
     return false;
   }
   return true;
@@ -312,6 +322,33 @@ function formatSignerSummary(s: BaSignerInfo): string {
   return clampStr(s.nip ? `${s.nama} (NIP ${s.nip})` : s.nama, LIMITS.penandatangan);
 }
 
+async function generateUniqueNomorBa(tx: DbTx, tahun: number, kodeOpd: string): Promise<string> {
+  const scoped = await tx
+    .select({ nomorBa: baRekon.nomorBa })
+    .from(baRekon)
+    .where(and(eq(baRekon.tahun, tahun), eq(baRekon.kodeOpd, kodeOpd)));
+
+  let maxSeq = 0;
+  for (const row of scoped) {
+    const m = /\/(\d+)$/.exec(String(row.nomorBa || '').trim());
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  let seq = Math.max(maxSeq, scoped.length) + 1;
+  while (true) {
+    const candidate = clampStr(buildNomorBa(tahun, seq, kodeOpd || undefined), LIMITS.nomorBa);
+    const exists = await tx
+      .select({ id: baRekon.id })
+      .from(baRekon)
+      .where(eq(baRekon.nomorBa, candidate))
+      .limit(1);
+    if (!exists.length) return candidate;
+    seq++;
+  }
+}
+
 async function maybeAutoCreateMonthlyBa(
   tx: DbTx,
   scopes: Array<{ tahun: number; bulanIndex: number; bulan: string; kodeOpd: string; namaOpd: string }>,
@@ -392,6 +429,9 @@ async function maybeAutoCreateMonthlyBa(
         .set({
           tanggalBa: todayIso(),
           statusBa: 'FINAL',
+          sahDiusulkanOlehRole: 'AUTO_3_ROLE',
+          sahDiusulkanOlehName: 'Sistem (Konsensus Tiga Pihak)',
+          sahPersetujuanRoles: ['opd', 'perbend', 'kasda'],
           jumlahBaris: unassignedRows.length,
           jumlahSamaOtomatis,
           jumlahSelisih,
@@ -406,14 +446,12 @@ async function maybeAutoCreateMonthlyBa(
         .where(eq(baRekon.id, baId));
       await tx.delete(baRekonItems).where(eq(baRekonItems.baRekonId, baId));
     } else {
-      const existingCountRes = await tx.select({ count: sql<number>`count(*)::int` }).from(baRekon);
-      const seq = (existingCountRes[0]?.count ?? 0) + 1;
       const baseAutoId = sanitizeDocId(`ba_auto_${sc.tahun}${String(sc.bulanIndex).padStart(2, '0')}_${hashKey(sc.kodeOpd)}`, LIMITS.docId);
       const collision = await tx.select({ id: baRekon.id }).from(baRekon).where(eq(baRekon.id, baseAutoId)).limit(1);
       baId = collision.length
         ? sanitizeDocId(`${baseAutoId}_${Date.now().toString(36)}`, LIMITS.docId)
         : baseAutoId;
-      nomorBa = clampStr(buildNomorBa(sc.tahun, seq, sc.kodeOpd), LIMITS.nomorBa);
+      nomorBa = await generateUniqueNomorBa(tx, sc.tahun, sc.kodeOpd);
 
       await tx.insert(baRekon).values({
         id: baId,
@@ -428,6 +466,9 @@ async function maybeAutoCreateMonthlyBa(
         kodeOpd: sc.kodeOpd,
         namaOpd: sc.namaOpd || sc.kodeOpd,
         statusBa: 'FINAL',
+        sahDiusulkanOlehRole: 'AUTO_3_ROLE',
+        sahDiusulkanOlehName: 'Sistem (Konsensus Tiga Pihak)',
+        sahPersetujuanRoles: ['opd', 'perbend', 'kasda'],
         jumlahBaris: unassignedRows.length,
         jumlahSamaOtomatis,
         jumlahSelisih,
@@ -449,6 +490,8 @@ async function maybeAutoCreateMonthlyBa(
       noSp2d: r.noSp2d,
       tanggalSp2d: r.tanggalSp2d || '',
       tanggalTransfer: r.tanggalTransfer || '',
+      noSpm: r.noSpm || '',
+      tanggalSpm: r.tanggalSpm || '',
       bulan: r.bulan,
       kodeOpd: r.kodeOpd,
       namaOpd: r.namaOpd,
@@ -533,11 +576,67 @@ function recordFailedLogin(key: string): void {
 
 const app = express();
 app.set('trust proxy', true);
-app.use(express.json({ limit: '50mb' }));
+app.use('/api/import', express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '1mb' }));
+
+function sendJsonCompressed(req: Request, res: Response, payload: unknown): void {
+  const json = JSON.stringify(payload);
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (json.length >= 4096 && /\bgzip\b/i.test(acceptEncoding)) {
+    gzip(json, (err, compressed) => {
+      if (err) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.send(json);
+        return;
+      }
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.send(compressed);
+    });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.send(json);
+}
 
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true });
+});
+
+// Public non-sensitive list of available budget years for login screen selector
+app.get('/api/public/years', async (_req: Request, res: Response) => {
+  const currentYear = new Date().getFullYear();
+  try {
+    const [dpaYears, rlYears, baYears] = await Promise.all([
+      db.selectDistinct({ tahun: dpaItems.tahun }).from(dpaItems),
+      db.selectDistinct({ tahun: realisasi.tahun }).from(realisasi),
+      db.selectDistinct({ tahun: baRekon.tahun }).from(baRekon),
+    ]);
+    const dataYears = new Set<number>();
+    for (const row of [...dpaYears, ...rlYears, ...baYears]) {
+      const y = Number(row.tahun);
+      if (Number.isFinite(y) && y >= 2000 && y <= 2100) dataYears.add(y);
+    }
+    const latestDataYear =
+      dataYears.size > 0 ? Math.max(...Array.from(dataYears)) : null;
+
+    const allYears = new Set<number>(dataYears);
+    allYears.add(currentYear - 1);
+    allYears.add(currentYear);
+    allYears.add(currentYear + 1);
+
+    res.json({
+      years: Array.from(allYears).sort((a, b) => b - a),
+      latestDataYear,
+    });
+  } catch {
+    res.json({
+      years: [currentYear + 1, currentYear, currentYear - 1],
+      latestDataYear: null,
+    });
+  }
 });
 
 // Temporary Local Account Login (no Google required, admin-created accounts only)
@@ -769,92 +868,246 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res: Response
   }
 });
 
-// Full workspace loader (OPD strictly isolated)
+// Lightweight version poll endpoint for multi-role real-time sync
+app.get('/api/workspace/version', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (!requireCermatRole(req, res)) return;
+  const p = req.profile!;
+  const isOpdUser = p.role === 'opd';
+  try {
+    const [rlAgg, baAgg, dpaAgg, rwAgg] = await Promise.all([
+      isOpdUser
+        ? db
+            .select({
+              maxUpd: sql<string>`coalesce(max(${realisasi.updatedAt})::text, '')`,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(realisasi)
+            .where(eq(realisasi.kodeOpd, p.kodeOpd))
+        : db.select({
+            maxUpd: sql<string>`coalesce(max(${realisasi.updatedAt})::text, '')`,
+            cnt: sql<number>`count(*)::int`,
+          }).from(realisasi),
+      isOpdUser
+        ? db
+            .select({
+              maxUpd: sql<string>`coalesce(max(${baRekon.updatedAt})::text, '')`,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(baRekon)
+            .where(eq(baRekon.kodeOpd, p.kodeOpd))
+        : db.select({
+            maxUpd: sql<string>`coalesce(max(${baRekon.updatedAt})::text, '')`,
+            cnt: sql<number>`count(*)::int`,
+          }).from(baRekon),
+      isOpdUser
+        ? db
+            .select({
+              maxUpd: sql<string>`coalesce(max(${dpaItems.updatedAt})::text, '')`,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(dpaItems)
+            .where(eq(dpaItems.kodeOpd, p.kodeOpd))
+        : db.select({
+            maxUpd: sql<string>`coalesce(max(${dpaItems.updatedAt})::text, '')`,
+            cnt: sql<number>`count(*)::int`,
+          }).from(dpaItems),
+      isOpdUser
+        ? db
+            .select({
+              maxUpd: sql<string>`coalesce(max(${riwayat.createdAt})::text, '')`,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(riwayat)
+            .where(eq(riwayat.kodeOpd, p.kodeOpd))
+        : db.select({
+            maxUpd: sql<string>`coalesce(max(${riwayat.createdAt})::text, '')`,
+            cnt: sql<number>`count(*)::int`,
+          }).from(riwayat),
+    ]);
+
+    const version = [
+      rlAgg[0]?.maxUpd || '',
+      rlAgg[0]?.cnt ?? 0,
+      baAgg[0]?.maxUpd || '',
+      baAgg[0]?.cnt ?? 0,
+      dpaAgg[0]?.maxUpd || '',
+      dpaAgg[0]?.cnt ?? 0,
+      rwAgg[0]?.maxUpd || '',
+      rwAgg[0]?.cnt ?? 0,
+    ].join('|');
+
+    res.json({
+      version,
+      dpaSignature: `${dpaAgg[0]?.maxUpd || ''}|${dpaAgg[0]?.cnt ?? 0}`,
+      riwayatTotal: rwAgg[0]?.cnt ?? 0,
+      serverTime: new Date().toISOString(),
+    });
+  } catch (error) {
+    sendDbError(res, 'GET /api/workspace/version failed', error);
+  }
+});
+
+// Full or selective workspace loader (OPD strictly isolated)
 app.get('/api/workspace', requireAuth, async (req: AuthRequest, res: Response) => {
-  if (!requireActive(req, res)) return;
+  if (!requireCermatRole(req, res)) return;
   const p = req.profile!;
   const isOpdUser = p.role === 'opd';
   const isRealAdmin = req.realProfile?.role === 'admin' && !req.realProfile?.isLocalAccount;
+
+  const rawInclude = String(req.query['include'] || 'all').trim();
+  const incSet = new Set(
+    rawInclude
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const wantAll = incSet.size === 0 || incSet.has('all');
+  const wantOpd = wantAll || incSet.has('opd');
+  const wantSources = wantAll || incSet.has('sources');
+  const wantDpa = wantAll || incSet.has('dpa');
+  const wantRealisasi = wantAll || incSet.has('realisasi');
+  const wantBa = wantAll || incSet.has('ba');
+  const wantRiwayat = wantAll || incSet.has('riwayat');
+  const wantUsers = (wantAll || incSet.has('users')) && p.role === 'admin';
+
+  const rawTahun = String(req.query['tahun'] || '').trim();
+  const parsedTahun =
+    rawTahun && rawTahun.toUpperCase() !== 'ALL' ? Math.trunc(Number(rawTahun)) : null;
+  const tahunFilter =
+    parsedTahun !== null && Number.isFinite(parsedTahun) && parsedTahun >= 2000 && parsedTahun <= 2100
+      ? parsedTahun
+      : null;
+
+  const dpaConds = [];
+  if (isOpdUser) dpaConds.push(eq(dpaItems.kodeOpd, p.kodeOpd));
+  if (tahunFilter !== null) dpaConds.push(eq(dpaItems.tahun, tahunFilter));
+  const dpaWhere = dpaConds.length ? and(...dpaConds) : undefined;
+
+  const rlConds = [];
+  if (isOpdUser) rlConds.push(eq(realisasi.kodeOpd, p.kodeOpd));
+  if (tahunFilter !== null) rlConds.push(eq(realisasi.tahun, tahunFilter));
+  const rlWhere = rlConds.length ? and(...rlConds) : undefined;
+
+  const baConds = [];
+  if (isOpdUser) baConds.push(eq(baRekon.kodeOpd, p.kodeOpd));
+  if (tahunFilter !== null) baConds.push(eq(baRekon.tahun, tahunFilter));
+  const baWhere = baConds.length ? and(...baConds) : undefined;
+
   try {
-    const [opds, sources, dpa, rl, ba, logs, userRows, allOpdRows, profileLites] = await Promise.all([
-      isOpdUser
-        ? db.select().from(opdList).where(eq(opdList.kodeOpd, p.kodeOpd)).orderBy(asc(opdList.kodeOpd))
-        : db.select().from(opdList).orderBy(asc(opdList.kodeOpd)),
-      db.select().from(masterSumberDana).orderBy(asc(masterSumberDana.namaSumber)),
-      isOpdUser
-        ? db.select().from(dpaItems).where(eq(dpaItems.kodeOpd, p.kodeOpd))
-        : db.select().from(dpaItems),
-      isOpdUser
-        ? db
-            .select()
-            .from(realisasi)
-            .where(eq(realisasi.kodeOpd, p.kodeOpd))
-            .orderBy(asc(realisasi.tahun), asc(realisasi.bulanIndex), asc(realisasi.kodeOpd), asc(realisasi.noSp2d))
-        : db
-            .select()
-            .from(realisasi)
-            .orderBy(asc(realisasi.tahun), asc(realisasi.bulanIndex), asc(realisasi.kodeOpd), asc(realisasi.noSp2d)),
-      isOpdUser
-        ? db.select().from(baRekon).where(eq(baRekon.kodeOpd, p.kodeOpd)).orderBy(desc(baRekon.createdAt))
-        : db.select().from(baRekon).orderBy(desc(baRekon.createdAt)),
-      isOpdUser
-        ? db
-            .select()
-            .from(riwayat)
-            .where(eq(riwayat.kodeOpd, p.kodeOpd))
-            .orderBy(desc(riwayat.createdAt))
-            .limit(500)
-        : db.select().from(riwayat).orderBy(desc(riwayat.createdAt)).limit(500),
-      p.role === 'admin' ? db.select().from(users).orderBy(asc(users.email)) : Promise.resolve([]),
-      isRealAdmin ? db.select().from(opdList).orderBy(asc(opdList.kodeOpd)) : Promise.resolve([]),
-      loadAllProfileLites(db),
+    const [opds, sources, dpa, rl, ba, logs, logTotalRes, userRows, allOpdRows, profileLites] = await Promise.all([
+      wantOpd
+        ? isOpdUser
+          ? db.select().from(opdList).where(eq(opdList.kodeOpd, p.kodeOpd)).orderBy(asc(opdList.kodeOpd))
+          : db.select().from(opdList).orderBy(asc(opdList.kodeOpd))
+        : Promise.resolve(undefined),
+      wantSources
+        ? db.select().from(masterSumberDana).orderBy(asc(masterSumberDana.namaSumber))
+        : Promise.resolve(undefined),
+      wantDpa
+        ? dpaWhere
+          ? db.select().from(dpaItems).where(dpaWhere)
+          : db.select().from(dpaItems)
+        : Promise.resolve(undefined),
+      wantRealisasi
+        ? rlWhere
+          ? db
+              .select()
+              .from(realisasi)
+              .where(rlWhere)
+              .orderBy(asc(realisasi.tahun), asc(realisasi.bulanIndex), asc(realisasi.kodeOpd), asc(realisasi.noSp2d))
+          : db
+              .select()
+              .from(realisasi)
+              .orderBy(asc(realisasi.tahun), asc(realisasi.bulanIndex), asc(realisasi.kodeOpd), asc(realisasi.noSp2d))
+        : Promise.resolve(undefined),
+      wantBa
+        ? baWhere
+          ? db.select().from(baRekon).where(baWhere).orderBy(desc(baRekon.createdAt))
+          : db.select().from(baRekon).orderBy(desc(baRekon.createdAt))
+        : Promise.resolve(undefined),
+      wantRiwayat
+        ? isOpdUser
+          ? db
+              .select()
+              .from(riwayat)
+              .where(eq(riwayat.kodeOpd, p.kodeOpd))
+              .orderBy(desc(riwayat.createdAt))
+              .limit(200)
+          : db
+              .select()
+              .from(riwayat)
+              .orderBy(desc(riwayat.createdAt))
+              .limit(200)
+        : Promise.resolve(undefined),
+      wantRiwayat
+        ? isOpdUser
+          ? db
+              .select({ cnt: sql<number>`count(*)::int` })
+              .from(riwayat)
+              .where(eq(riwayat.kodeOpd, p.kodeOpd))
+          : db
+              .select({ cnt: sql<number>`count(*)::int` })
+              .from(riwayat)
+        : Promise.resolve(undefined),
+      wantUsers ? db.select().from(users).orderBy(asc(users.email)) : Promise.resolve(undefined),
+      wantOpd && isRealAdmin
+        ? db.select().from(opdList).orderBy(asc(opdList.kodeOpd))
+        : Promise.resolve(undefined),
+      wantBa ? loadAllProfileLites(db) : Promise.resolve(undefined),
     ]);
 
-    const enrichedBaList = ba.map((b) => {
-      const liveSigners = buildBaSignersFromProfiles(profileLites, {
-        kodeOpd: b.kodeOpd,
-        namaOpd: b.namaOpd,
-        manualOpd: b.signers?.opd?.nama || b.penandatanganOpd,
-        manualPerbend: b.signers?.perbend?.nama || b.penandatanganPerbend,
-        manualKasda: b.signers?.kasda?.nama || b.penandatanganKasda,
-      });
-      // Always pull latest jabatan, pangkat, NIP, and unitKerja from live profiles if available
-      const pOpd = pickBestRoleProfile(profileLites, 'opd', '', b.kodeOpd);
-      const pPrb = pickBestRoleProfile(profileLites, 'perbend', '', '');
-      const pKsd = pickBestRoleProfile(profileLites, 'kasda', '', '');
-      const mergedSigners: BaSigners = {
-        opd: {
-          ...liveSigners.opd,
-          nama: toBaSignerInfo(pOpd, 'opd', b.kodeOpd, b.namaOpd).nama || liveSigners.opd.nama,
-          nip: pOpd?.nip || b.signers?.opd?.nip || '',
-          jabatan: pOpd?.jabatan || b.signers?.opd?.jabatan || liveSigners.opd.jabatan,
-          pangkatGolongan: pOpd?.pangkatGolongan || b.signers?.opd?.pangkatGolongan || '',
-        },
-        perbend: {
-          ...liveSigners.perbend,
-          nama: toBaSignerInfo(pPrb, 'perbend', '', '').nama || liveSigners.perbend.nama,
-          nip: pPrb?.nip || b.signers?.perbend?.nip || '',
-          jabatan: pPrb?.jabatan || b.signers?.perbend?.jabatan || liveSigners.perbend.jabatan,
-          pangkatGolongan: pPrb?.pangkatGolongan || b.signers?.perbend?.pangkatGolongan || '',
-        },
-        kasda: {
-          ...liveSigners.kasda,
-          nama: toBaSignerInfo(pKsd, 'kasda', '', '').nama || liveSigners.kasda.nama,
-          nip: pKsd?.nip || b.signers?.kasda?.nip || '',
-          jabatan: pKsd?.jabatan || b.signers?.kasda?.jabatan || liveSigners.kasda.jabatan,
-          pangkatGolongan: pKsd?.pangkatGolongan || b.signers?.kasda?.pangkatGolongan || '',
-        },
-      };
-      return {
-        ...b,
-        penandatanganOpd: formatSignerSummary(mergedSigners.opd) || b.penandatanganOpd,
-        penandatanganPerbend: formatSignerSummary(mergedSigners.perbend) || b.penandatanganPerbend,
-        penandatanganKasda: formatSignerSummary(mergedSigners.kasda) || b.penandatanganKasda,
-        signers: mergedSigners,
-      };
-    });
+    const enrichedBaList = ba
+      ? ba.map((b) => {
+          // Preserve finalized Berita Acara signer snapshot verbatim for audit integrity
+          if (b.statusBa === 'FINAL' && b.signers) {
+            return b;
+          }
+          const profiles = profileLites || [];
+          const liveSigners = buildBaSignersFromProfiles(profiles, {
+            kodeOpd: b.kodeOpd,
+            namaOpd: b.namaOpd,
+            manualOpd: b.signers?.opd?.nama || b.penandatanganOpd,
+            manualPerbend: b.signers?.perbend?.nama || b.penandatanganPerbend,
+            manualKasda: b.signers?.kasda?.nama || b.penandatanganKasda,
+          });
+          // Pull latest jabatan, pangkat, NIP, and unitKerja from live profiles for draft/unsigned BA
+          const pOpd = pickBestRoleProfile(profiles, 'opd', '', b.kodeOpd);
+          const pPrb = pickBestRoleProfile(profiles, 'perbend', '', '');
+          const pKsd = pickBestRoleProfile(profiles, 'kasda', '', '');
+          const mergedSigners: BaSigners = {
+            opd: {
+              ...liveSigners.opd,
+              nama: toBaSignerInfo(pOpd, 'opd', b.kodeOpd, b.namaOpd).nama || liveSigners.opd.nama,
+              nip: pOpd?.nip || b.signers?.opd?.nip || '',
+              jabatan: pOpd?.jabatan || b.signers?.opd?.jabatan || liveSigners.opd.jabatan,
+              pangkatGolongan: pOpd?.pangkatGolongan || b.signers?.opd?.pangkatGolongan || '',
+            },
+            perbend: {
+              ...liveSigners.perbend,
+              nama: toBaSignerInfo(pPrb, 'perbend', '', '').nama || liveSigners.perbend.nama,
+              nip: pPrb?.nip || b.signers?.perbend?.nip || '',
+              jabatan: pPrb?.jabatan || b.signers?.perbend?.jabatan || liveSigners.perbend.jabatan,
+              pangkatGolongan: pPrb?.pangkatGolongan || b.signers?.perbend?.pangkatGolongan || '',
+            },
+            kasda: {
+              ...liveSigners.kasda,
+              nama: toBaSignerInfo(pKsd, 'kasda', '', '').nama || liveSigners.kasda.nama,
+              nip: pKsd?.nip || b.signers?.kasda?.nip || '',
+              jabatan: pKsd?.jabatan || b.signers?.kasda?.jabatan || liveSigners.kasda.jabatan,
+              pangkatGolongan: pKsd?.pangkatGolongan || b.signers?.kasda?.pangkatGolongan || '',
+            },
+          };
+          return {
+            ...b,
+            penandatanganOpd: formatSignerSummary(mergedSigners.opd) || b.penandatanganOpd,
+            penandatanganPerbend: formatSignerSummary(mergedSigners.perbend) || b.penandatanganPerbend,
+            penandatanganKasda: formatSignerSummary(mergedSigners.kasda) || b.penandatanganKasda,
+            signers: mergedSigners,
+          };
+        })
+      : undefined;
 
-    res.json({
+    sendJsonCompressed(req, res, {
       opdList: opds,
       allOpdOptions: allOpdRows,
       masterSources: sources,
@@ -862,10 +1115,80 @@ app.get('/api/workspace', requireAuth, async (req: AuthRequest, res: Response) =
       realisasi: rl,
       baList: enrichedBaList,
       riwayat: logs,
+      riwayatTotal: logTotalRes ? (logTotalRes[0]?.cnt ?? 0) : undefined,
       users: userRows,
+      appliedTahun: tahunFilter,
     });
   } catch (error) {
     sendDbError(res, 'GET /api/workspace failed', error);
+  }
+});
+
+// Full paginated / exportable Audit Trail endpoint (removes 500-row ceiling)
+app.get('/api/riwayat', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (!requireCermatRole(req, res)) return;
+  const p = req.profile!;
+  const isOpdUser = p.role === 'opd';
+  const fetchAll = String(req.query['all'] || '').toLowerCase() === 'true';
+  const page = Math.max(1, Math.trunc(Number(req.query['page'] || 1) || 1));
+  const pageSize = Math.min(200, Math.max(10, Math.trunc(Number(req.query['pageSize'] || 50) || 50)));
+  const aksi = String(req.query['aksi'] || 'ALL').trim();
+  const search = String(req.query['search'] || '').trim();
+
+  try {
+    const conds = [];
+    if (isOpdUser) {
+      conds.push(eq(riwayat.kodeOpd, p.kodeOpd));
+    }
+    if (aksi && aksi !== 'ALL') {
+      conds.push(eq(riwayat.aksi, aksi));
+    }
+    if (search) {
+      const pat = `%${search}%`;
+      const searchCond = or(
+        ilike(riwayat.noSp2d, pat),
+        ilike(riwayat.kodeOpd, pat),
+        ilike(riwayat.nilaiLama, pat),
+        ilike(riwayat.nilaiBaru, pat),
+        ilike(riwayat.actorName, pat),
+        ilike(riwayat.catatan, pat),
+      );
+      if (searchCond) conds.push(searchCond);
+    }
+
+    const whereClause = conds.length ? and(...conds) : undefined;
+    const [countRes, items] = await Promise.all([
+      whereClause
+        ? db.select({ cnt: sql<number>`count(*)::int` }).from(riwayat).where(whereClause)
+        : db.select({ cnt: sql<number>`count(*)::int` }).from(riwayat),
+      fetchAll
+        ? whereClause
+          ? db.select().from(riwayat).where(whereClause).orderBy(desc(riwayat.createdAt))
+          : db.select().from(riwayat).orderBy(desc(riwayat.createdAt))
+        : whereClause
+          ? db
+              .select()
+              .from(riwayat)
+              .where(whereClause)
+              .orderBy(desc(riwayat.createdAt))
+              .limit(pageSize)
+              .offset((page - 1) * pageSize)
+          : db
+              .select()
+              .from(riwayat)
+              .orderBy(desc(riwayat.createdAt))
+              .limit(pageSize)
+              .offset((page - 1) * pageSize),
+    ]);
+
+    res.json({
+      items,
+      total: countRes[0]?.cnt ?? 0,
+      page,
+      pageSize,
+    });
+  } catch (error) {
+    sendDbError(res, 'GET /api/riwayat failed', error);
   }
 });
 
@@ -881,7 +1204,7 @@ app.get('/api/users', requireAuth, async (req: AuthRequest, res: Response) => {
 });
 
 app.patch('/api/users/:uid', requireAuth, async (req: AuthRequest, res: Response) => {
-  if (!requireAdmin(req, res)) return;
+  if (!requireRealAdmin(req, res)) return;
   const targetUid = String(req.params['uid'] || '').trim();
   const { role, kodeOpd, namaOpd, displayName } = req.body as {
     role?: string;
@@ -892,6 +1215,10 @@ app.patch('/api/users/:uid', requireAuth, async (req: AuthRequest, res: Response
   const validRoles = ['pending', 'admin', 'opd', 'perbend', 'kasda'];
   if (!targetUid || !role || !validRoles.includes(role)) {
     res.status(400).json({ error: 'Parameter pengguna atau peran tidak valid.' });
+    return;
+  }
+  if (targetUid === req.realProfile!.uid && role !== 'admin') {
+    res.status(400).json({ error: 'Administrator utama tidak dapat menurunkan perannya sendiri.' });
     return;
   }
   try {
@@ -919,8 +1246,11 @@ app.patch('/api/users/:uid', requireAuth, async (req: AuthRequest, res: Response
 // Temporary Local Accounts Management (Real Google Admin only; never exposes passwordHash)
 app.get('/api/admin/local-accounts', requireAuth, async (req: AuthRequest, res: Response) => {
   if (!requireRealAdmin(req, res)) return;
+  const scope = String(req.query['scope'] || '').trim().toLowerCase();
   try {
-    const rows = await db
+    const whereClause =
+      scope === 'cermat' ? inArray(localAccounts.role, ['opd', 'perbend', 'kasda']) : undefined;
+    const baseQuery = db
       .select({
         id: localAccounts.id,
         username: localAccounts.username,
@@ -932,8 +1262,10 @@ app.get('/api/admin/local-accounts', requireAuth, async (req: AuthRequest, res: 
         createdAt: localAccounts.createdAt,
         updatedAt: localAccounts.updatedAt,
       })
-      .from(localAccounts)
-      .orderBy(asc(localAccounts.role), asc(localAccounts.username));
+      .from(localAccounts);
+    const rows = whereClause
+      ? await baseQuery.where(whereClause).orderBy(asc(localAccounts.role), asc(localAccounts.username))
+      : await baseQuery.orderBy(asc(localAccounts.role), asc(localAccounts.username));
     res.json({ accounts: rows });
   } catch (error) {
     sendDbError(res, 'GET /api/admin/local-accounts failed', error);
@@ -963,8 +1295,9 @@ app.post('/api/admin/local-accounts', requireAuth, async (req: AuthRequest, res:
     res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
     return;
   }
-  if (role !== 'perbend' && role !== 'kasda' && role !== 'opd') {
-    res.status(400).json({ error: 'Akun sementara hanya boleh untuk peran Perbendaharaan, Kas Daerah, atau Perangkat Daerah.' });
+  const allowedLocalRoles = ['perbend', 'kasda', 'opd'];
+  if (!allowedLocalRoles.includes(role)) {
+    res.status(400).json({ error: 'Peran akun sementara tidak valid. Gunakan Perbendaharaan, Kas Daerah, atau Perangkat Daerah.' });
     return;
   }
 
@@ -985,13 +1318,12 @@ app.post('/api/admin/local-accounts', requireAuth, async (req: AuthRequest, res:
       resolvedNama = foundOpd[0].namaOpd;
     }
 
-    const defaultName =
-      role === 'perbend'
-        ? 'Perbendaharaan (Sementara)'
-        : role === 'kasda'
-          ? 'Kas Daerah (Sementara)'
-          : resolvedNama || 'Perangkat Daerah (Sementara)';
-    const displayName = clampStr(body.displayName || defaultName, LIMITS.displayName);
+    const defaultNameMap: Record<string, string> = {
+      perbend: 'Perbendaharaan (Sementara)',
+      kasda: 'Kas Daerah (Sementara)',
+      opd: resolvedNama || 'Perangkat Daerah (Sementara)',
+    };
+    const displayName = clampStr(body.displayName || defaultNameMap[role] || 'Pengguna Sementara', LIMITS.displayName);
     const id = sanitizeDocId(`la_${hashKey(username)}`, LIMITS.docId);
     const passwordHash = hashPassword(password);
 
@@ -1223,6 +1555,51 @@ app.delete('/api/admin/local-accounts/:id', requireAuth, async (req: AuthRequest
   }
 });
 
+type DpaImportMode = 'PARTIAL' | 'SYNC_OPD' | 'SYNC_YEAR';
+
+function normalizeDpaMode(raw: unknown): DpaImportMode {
+  if (raw === 'SYNC_OPD' || raw === 'SYNC_YEAR') return raw;
+  return 'PARTIAL';
+}
+
+// Pre-check DPA scope stats before chunked upload (Admin only)
+app.post('/api/import/dpa/scope-stats', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  const body = req.body as {
+    tahun?: number;
+    mode?: string;
+    opdCodes?: string[];
+  };
+  const tahun = Math.trunc(Number(body.tahun));
+  if (!Number.isFinite(tahun) || tahun < 2000 || tahun > 2100) {
+    res.status(400).json({ error: 'Tahun anggaran tidak valid.' });
+    return;
+  }
+  const mode = normalizeDpaMode(body.mode);
+  const opdSet = new Set(
+    (Array.isArray(body.opdCodes) ? body.opdCodes : [])
+      .map((c) => normCode(clampStr(c, LIMITS.kodeOpd)))
+      .filter(Boolean),
+  );
+
+  try {
+    const rows = await db
+      .select({ kodeOpd: dpaItems.kodeOpd, pagu: dpaItems.pagu })
+      .from(dpaItems)
+      .where(eq(dpaItems.tahun, tahun));
+
+    const scoped =
+      mode === 'SYNC_OPD' && opdSet.size > 0
+        ? rows.filter((r) => opdSet.has(normCode(r.kodeOpd)))
+        : rows;
+
+    const totalPagu = scoped.reduce((sum, r) => sum + (Number(r.pagu) || 0), 0);
+    res.json({ rowCount: scoped.length, totalPagu });
+  } catch (error) {
+    sendDbError(res, 'POST /api/import/dpa/scope-stats failed', error);
+  }
+});
+
 // Bulk Import DPA (Admin only, anti-duplicate via PostgreSQL ON CONFLICT)
 app.post('/api/import/dpa', requireAuth, async (req: AuthRequest, res: Response) => {
   if (!requireAdmin(req, res)) return;
@@ -1242,11 +1619,13 @@ app.post('/api/import/dpa', requireAuth, async (req: AuthRequest, res: Response)
     }>;
     opds?: Array<{ id: string; kodeOpd: string; namaOpd: string }>;
     sources?: Array<{ id: string; namaSumber: string; tahun: number }>;
+    skipLog?: boolean;
   };
 
   const rawRows = Array.isArray(body.rows) ? body.rows : [];
   const rawOpds = Array.isArray(body.opds) ? body.opds : [];
   const rawSources = Array.isArray(body.sources) ? body.sources : [];
+  const skipLog = body.skipLog === true;
 
   if (!rawRows.length) {
     res.status(400).json({ error: 'Tidak ada baris DPA untuk diimpor.' });
@@ -1373,23 +1752,25 @@ app.post('/api/import/dpa', requireAuth, async (req: AuthRequest, res: Response)
       const dpaUpdated = uniqueRows.filter((r) => existingSet.has(r.id)).length;
       const dpaNew = uniqueRows.length - dpaUpdated;
 
-      await tx.insert(riwayat).values({
-        id: makeLogId('imp_dpa'),
-        realisasiId: '',
-        noSp2d: '',
-        kodeOpd: '',
-        aksi: 'IMPOR_DATA',
-        levelPengisian: 'SISTEM',
-        nilaiLama: '',
-        nilaiBaru: `${uniqueRows.length} baris DPA`,
-        catatan: clampStr(
-          `Impor DPA (${dpaNew} baru, ${dpaUpdated} diperbarui) & ${uniqueSources.length} sumber dana`,
-          LIMITS.catatan,
-        ),
-        actorUid: actor.uid,
-        actorName: clampStr(actor.displayName || actor.email || 'Admin', LIMITS.displayName),
-        actorRole: actor.role,
-      });
+      if (!skipLog) {
+        await tx.insert(riwayat).values({
+          id: makeLogId('imp_dpa'),
+          realisasiId: '',
+          noSp2d: '',
+          kodeOpd: '',
+          aksi: 'IMPOR_DATA',
+          levelPengisian: 'SISTEM',
+          nilaiLama: '',
+          nilaiBaru: `${uniqueRows.length} baris DPA`,
+          catatan: clampStr(
+            `Impor DPA (${dpaNew} baru, ${dpaUpdated} diperbarui) & ${uniqueSources.length} sumber dana`,
+            LIMITS.catatan,
+          ),
+          actorUid: actor.uid,
+          actorName: clampStr(actor.displayName || actor.email || 'Admin', LIMITS.displayName),
+          actorRole: actor.role,
+        });
+      }
 
       return {
         dpaCount: uniqueRows.length,
@@ -1403,6 +1784,239 @@ app.post('/api/import/dpa', requireAuth, async (req: AuthRequest, res: Response)
     res.json(result);
   } catch (error) {
     sendDbError(res, 'POST /api/import/dpa failed', error);
+  }
+});
+
+// Finalize DPA import / shift (handles deletion of obsolete DPA rows in scope & safe refresh of non-final realisasi)
+app.post('/api/import/dpa/finalize', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  const actor = req.profile!;
+  const body = req.body as {
+    mode?: string;
+    tahun?: number;
+    importedIds?: string[];
+    opdCodes?: string[];
+    dpaNew?: number;
+    dpaUpdated?: number;
+    paguBefore?: number;
+    rowCountBefore?: number;
+    syncOpenRealisasi?: boolean;
+    sourceCount?: number;
+    opdCount?: number;
+  };
+
+  const tahun = Math.trunc(Number(body.tahun));
+  if (!Number.isFinite(tahun) || tahun < 2000 || tahun > 2100) {
+    res.status(400).json({ error: 'Tahun anggaran tidak valid.' });
+    return;
+  }
+
+  const mode = normalizeDpaMode(body.mode);
+  const importedIds = Array.isArray(body.importedIds)
+    ? Array.from(new Set(body.importedIds.map((id) => sanitizeDocId(id, LIMITS.docId)).filter(Boolean)))
+    : [];
+  const opdCodes = Array.isArray(body.opdCodes)
+    ? Array.from(new Set(body.opdCodes.map((c) => normCode(clampStr(c, LIMITS.kodeOpd))).filter(Boolean)))
+    : [];
+  const dpaNew = Math.max(0, Math.trunc(Number(body.dpaNew) || 0));
+  const dpaUpdated = Math.max(0, Math.trunc(Number(body.dpaUpdated) || 0));
+  const paguBefore = Number.isFinite(Number(body.paguBefore)) ? Number(body.paguBefore) : 0;
+  const rowCountBefore = Math.max(0, Math.trunc(Number(body.rowCountBefore) || 0));
+  const syncOpenRealisasi = body.syncOpenRealisasi !== false;
+
+  try {
+    const out = await db.transaction(async (tx) => {
+      const importedSet = new Set(importedIds);
+      const opdCodeSet = new Set(opdCodes);
+
+      const yearDpa = await tx
+        .select()
+        .from(dpaItems)
+        .where(eq(dpaItems.tahun, tahun));
+
+      let toDeleteIds: string[] = [];
+      if (mode === 'SYNC_YEAR') {
+        toDeleteIds = yearDpa.filter((d) => !importedSet.has(d.id)).map((d) => d.id);
+      } else if (mode === 'SYNC_OPD' && opdCodeSet.size > 0) {
+        toDeleteIds = yearDpa
+          .filter((d) => opdCodeSet.has(normCode(d.kodeOpd)) && !importedSet.has(d.id))
+          .map((d) => d.id);
+      }
+
+      if (toDeleteIds.length > 0) {
+        for (const chunk of chunkArray(toDeleteIds, 500)) {
+          await tx.delete(dpaItems).where(inArray(dpaItems.id, chunk));
+        }
+      }
+
+      const deletedSet = new Set(toDeleteIds);
+      const remainingYearDpa = yearDpa.filter((d) => !deletedSet.has(d.id));
+
+      const scopedAfter =
+        mode === 'SYNC_OPD' && opdCodeSet.size > 0
+          ? remainingYearDpa.filter((d) => opdCodeSet.has(normCode(d.kodeOpd)))
+          : remainingYearDpa;
+      const paguAfter = scopedAfter.reduce((sum, d) => sum + (Number(d.pagu) || 0), 0);
+      const rowCountAfter = scopedAfter.length;
+
+      // Clean obsolete master_sumber_dana for this year on full-year sync, only if unused in realisasi
+      if (mode === 'SYNC_YEAR') {
+        const activeDpaSources = new Set(remainingYearDpa.map((d) => d.sumberDana).filter(Boolean));
+        const yearRealisasiSources = await tx
+          .select({
+            opd: realisasi.sumberDanaOpd,
+            perbend: realisasi.sumberDanaPerbend,
+            kasda: realisasi.sumberDanaKasda,
+            final: realisasi.sumberDanaFinal,
+          })
+          .from(realisasi)
+          .where(eq(realisasi.tahun, tahun));
+        const usedInRealisasi = new Set<string>();
+        for (const yr of yearRealisasiSources) {
+          if (yr.opd) usedInRealisasi.add(yr.opd);
+          if (yr.perbend) usedInRealisasi.add(yr.perbend);
+          if (yr.kasda) usedInRealisasi.add(yr.kasda);
+          if (yr.final) usedInRealisasi.add(yr.final);
+        }
+
+        const masterYearRows = await tx
+          .select()
+          .from(masterSumberDana)
+          .where(eq(masterSumberDana.tahun, tahun));
+        const obsoleteMasterIds = masterYearRows
+          .filter((m) => !activeDpaSources.has(m.namaSumber) && !usedInRealisasi.has(m.namaSumber))
+          .map((m) => m.id);
+        if (obsoleteMasterIds.length > 0) {
+          for (const chunk of chunkArray(obsoleteMasterIds, 500)) {
+            await tx.delete(masterSumberDana).where(inArray(masterSumberDana.id, chunk));
+          }
+        }
+      }
+
+      // Safely refresh DPA comparison ONLY on unlocked, non-BA, non-Final realisasi rows
+      let refreshedRealisasiCount = 0;
+      if (syncOpenRealisasi) {
+        const byCode = new Map<string, Set<string>>();
+        const byName = new Map<string, Set<string>>();
+        const add = (m: Map<string, Set<string>>, k: string, v: string) => {
+          if (!v) return;
+          let set = m.get(k);
+          if (!set) {
+            set = new Set();
+            m.set(k, set);
+          }
+          set.add(v);
+        };
+        for (const d of remainingYearDpa) {
+          if (d.kodeOpd && d.kodeSubKeg && d.kodeAkun) {
+            add(byCode, `${normCode(d.kodeOpd)}|${normCode(d.kodeSubKeg)}|${normCode(d.kodeAkun)}`, d.sumberDana);
+          }
+          if (d.namaOpd && d.namaSubKeg && d.namaAkun) {
+            add(byName, `${normName(d.namaOpd)}|${normName(d.namaSubKeg)}|${normName(d.namaAkun)}`, d.sumberDana);
+          }
+        }
+
+        const openRows = await tx
+          .select({
+            id: realisasi.id,
+            kodeOpd: realisasi.kodeOpd,
+            namaOpd: realisasi.namaOpd,
+            kodeSubKeg: realisasi.kodeSubKeg,
+            namaSubKeg: realisasi.namaSubKeg,
+            kodeAkun: realisasi.kodeAkun,
+            namaAkun: realisasi.namaAkun,
+            dpaSumberDana: realisasi.dpaSumberDana,
+            dpaSources: realisasi.dpaSources,
+          })
+          .from(realisasi)
+          .where(
+            and(
+              eq(realisasi.tahun, tahun),
+              eq(realisasi.isLocked, false),
+              eq(realisasi.baRekonId, ''),
+              inArray(realisasi.statusRekon, ['MENUNGGU', 'PERLU_REKON']),
+            ),
+          );
+
+        for (const r of openRows) {
+          if (mode === 'SYNC_OPD' && opdCodeSet.size > 0 && !opdCodeSet.has(normCode(r.kodeOpd))) {
+            continue;
+          }
+          let matched = byCode.get(`${normCode(r.kodeOpd)}|${normCode(r.kodeSubKeg)}|${normCode(r.kodeAkun)}`);
+          if (!matched) {
+            matched = byName.get(`${normName(r.namaOpd)}|${normName(r.namaSubKeg)}|${normName(r.namaAkun)}`);
+          }
+          const nextSources = matched
+            ? Array.from(matched).slice(0, 10).map((s) => clampStr(s, LIMITS.sumberDana))
+            : [];
+          const nextDpaStr = clampStr(nextSources.join('; '), LIMITS.dpaSumberDana);
+          const curSources = Array.isArray(r.dpaSources) ? r.dpaSources : [];
+          const changed =
+            nextDpaStr !== (r.dpaSumberDana || '') ||
+            nextSources.length !== curSources.length ||
+            nextSources.some((v, idx) => curSources[idx] !== v);
+
+          if (changed) {
+            await tx
+              .update(realisasi)
+              .set({
+                dpaSumberDana: nextDpaStr,
+                dpaSources: nextSources,
+                updatedAt: new Date(),
+              })
+              .where(eq(realisasi.id, r.id));
+            refreshedRealisasiCount++;
+          }
+        }
+      }
+
+      const modeLabel =
+        mode === 'SYNC_YEAR'
+          ? 'Pergeseran Penuh Tahun'
+          : mode === 'SYNC_OPD'
+            ? `Pergeseran ${opdCodes.length} SKPD`
+            : 'Impor / Pembaruan Parsial';
+      const fmtRp = (n: number) => `Rp ${Math.round(n).toLocaleString('id-ID')}`;
+      const paguDelta = paguAfter - paguBefore;
+      const deltaStr =
+        paguDelta === 0
+          ? 'pagu tetap'
+          : `${paguDelta > 0 ? '+' : '-'}${fmtRp(Math.abs(paguDelta))}`;
+
+      await tx.insert(riwayat).values({
+        id: makeLogId('imp_dpa'),
+        realisasiId: '',
+        noSp2d: '',
+        kodeOpd: mode === 'SYNC_OPD' && opdCodes.length === 1 ? opdCodes[0] : '',
+        aksi: 'IMPOR_DATA',
+        levelPengisian: 'SISTEM',
+        nilaiLama: rowCountBefore > 0 ? `${rowCountBefore} baris (${fmtRp(paguBefore)})` : '',
+        nilaiBaru: `${rowCountAfter} baris (${fmtRp(paguAfter)})`,
+        catatan: clampStr(
+          `${modeLabel} TA ${tahun}: +${dpaNew} baru, ~${dpaUpdated} diperbarui, -${toDeleteIds.length} dihapus (${deltaStr}); ${refreshedRealisasiCount} realisasi belum final disegarkan pembanding DPA-nya (Final/Terkunci/BA utuh).`,
+          LIMITS.catatan,
+        ),
+        actorUid: actor.uid,
+        actorName: clampStr(actor.displayName || actor.email || 'Admin', LIMITS.displayName),
+        actorRole: actor.role,
+      });
+
+      return {
+        mode,
+        dpaNew,
+        dpaUpdated,
+        dpaDeleted: toDeleteIds.length,
+        paguBefore,
+        paguAfter,
+        rowCountBefore,
+        rowCountAfter,
+        refreshedRealisasiCount,
+      };
+    });
+
+    res.json(out);
+  } catch (error) {
+    sendDbError(res, 'POST /api/import/dpa/finalize failed', error);
   }
 });
 
@@ -1445,6 +2059,8 @@ app.post('/api/import/realisasi', requireAuth, async (req: AuthRequest, res: Res
 
   try {
     const allDpa = await db.select().from(dpaItems);
+    const byYearCode = new Map<string, Set<string>>();
+    const byYearName = new Map<string, Set<string>>();
     const byCode = new Map<string, Set<string>>();
     const byName = new Map<string, Set<string>>();
     const add = (m: Map<string, Set<string>>, k: string, v: string) => {
@@ -1458,10 +2074,14 @@ app.post('/api/import/realisasi', requireAuth, async (req: AuthRequest, res: Res
     };
     for (const d of allDpa) {
       if (d.kodeOpd && d.kodeSubKeg && d.kodeAkun) {
-        add(byCode, `${normCode(d.kodeOpd)}|${normCode(d.kodeSubKeg)}|${normCode(d.kodeAkun)}`, d.sumberDana);
+        const ck = `${normCode(d.kodeOpd)}|${normCode(d.kodeSubKeg)}|${normCode(d.kodeAkun)}`;
+        add(byYearCode, `${d.tahun}|${ck}`, d.sumberDana);
+        add(byCode, ck, d.sumberDana);
       }
       if (d.namaOpd && d.namaSubKeg && d.namaAkun) {
-        add(byName, `${normName(d.namaOpd)}|${normName(d.namaSubKeg)}|${normName(d.namaAkun)}`, d.sumberDana);
+        const nk = `${normName(d.namaOpd)}|${normName(d.namaSubKeg)}|${normName(d.namaAkun)}`;
+        add(byYearName, `${d.tahun}|${nk}`, d.sumberDana);
+        add(byName, nk, d.sumberDana);
       }
     }
 
@@ -1499,6 +2119,7 @@ app.post('/api/import/realisasi', requireAuth, async (req: AuthRequest, res: Res
           )
           .map((r) => {
             const id = sanitizeDocId(r.id, LIMITS.docId);
+            const rTahun = Math.trunc(r.tahun);
             const kodeOpd = clampStr(r.kodeOpd, LIMITS.kodeOpd);
             const namaOpd = clampStr(r.namaOpd, LIMITS.namaOpd);
             const kodeSubKeg = clampStr(r.kodeSubKeg, LIMITS.kodeSubKeg);
@@ -1506,10 +2127,12 @@ app.post('/api/import/realisasi', requireAuth, async (req: AuthRequest, res: Res
             const kodeAkun = clampStr(r.kodeAkun, LIMITS.kodeAkun);
             const namaAkun = clampStr(r.namaAkun, LIMITS.namaAkun);
 
-            let matched = byCode.get(`${normCode(kodeOpd)}|${normCode(kodeSubKeg)}|${normCode(kodeAkun)}`);
-            if (!matched) {
-              matched = byName.get(`${normName(namaOpd)}|${normName(namaSubKeg)}|${normName(namaAkun)}`);
-            }
+            const ck = `${normCode(kodeOpd)}|${normCode(kodeSubKeg)}|${normCode(kodeAkun)}`;
+            const nk = `${normName(namaOpd)}|${normName(namaSubKeg)}|${normName(namaAkun)}`;
+            let matched = byYearCode.get(`${rTahun}|${ck}`);
+            if (!matched) matched = byYearName.get(`${rTahun}|${nk}`);
+            if (!matched) matched = byCode.get(ck);
+            if (!matched) matched = byName.get(nk);
             const dpaSources = matched
               ? Array.from(matched).slice(0, 10).map((s) => clampStr(s, LIMITS.sumberDana))
               : [];
@@ -1641,7 +2264,7 @@ app.post('/api/import/realisasi', requireAuth, async (req: AuthRequest, res: Res
 
 // Role funding source submission (OPD / Perbend / Kasda)
 app.post('/api/realisasi/submit-role', requireAuth, async (req: AuthRequest, res: Response) => {
-  if (!requireActive(req, res)) return;
+  if (!requireCermatRole(req, res)) return;
   const actor = req.profile!;
   if (actor.role !== 'opd' && actor.role !== 'perbend' && actor.role !== 'kasda') {
     res.status(403).json({ error: 'Administrator Sistem tidak mengisi kolom versi Perangkat Daerah, Perbendaharaan, atau Kas Daerah secara langsung.' });
@@ -1776,6 +2399,157 @@ app.post('/api/realisasi/submit-role', requireAuth, async (req: AuthRequest, res
     res.json(result);
   } catch (error) {
     sendDbError(res, 'POST /api/realisasi/submit-role failed', error);
+  }
+});
+
+// Bulk multi-source role submission (e.g., auto-fill from single-DPA source)
+app.post('/api/realisasi/submit-role-bulk', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (!requireCermatRole(req, res)) return;
+  const actor = req.profile!;
+  if (actor.role !== 'opd' && actor.role !== 'perbend' && actor.role !== 'kasda') {
+    res.status(403).json({ error: 'Administrator Sistem tidak mengisi kolom versi Perangkat Daerah, Perbendaharaan, atau Kas Daerah secara langsung.' });
+    return;
+  }
+
+  const { items, level, catatan } = req.body as {
+    items?: Array<{ ids: string[]; sumberDana: string }>;
+    level?: string;
+    catatan?: string;
+  };
+  const validBatches = Array.isArray(items)
+    ? items
+        .map((it) => ({
+          ids: Array.isArray(it.ids) ? Array.from(new Set(it.ids.filter(Boolean))) : [],
+          sumberDana: clampStr(it.sumberDana, LIMITS.sumberDana),
+        }))
+        .filter((it) => it.ids.length > 0 && !!it.sumberDana)
+    : [];
+
+  if (!validBatches.length) {
+    res.status(400).json({ error: 'Tidak ada baris transaksi dan sumber dana yang valid untuk disimpan.' });
+    return;
+  }
+
+  const validLevels = ['SP2D', 'SUB_KEGIATAN', 'REKENING', 'SISTEM'];
+  const cleanLevel = level && validLevels.includes(level) ? level : 'SISTEM';
+  const aksi = actor.role === 'opd' ? 'ISI_OPD' : actor.role === 'perbend' ? 'ISI_PERBEND' : 'ISI_KASDA';
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      let updated = 0;
+      let skippedLocked = 0;
+      let autoFinalCount = 0;
+      const logValues: Array<typeof riwayat.$inferInsert> = [];
+      const touchedScopes: Array<{ tahun: number; bulanIndex: number; bulan: string; kodeOpd: string; namaOpd: string }> = [];
+
+      const allIds = Array.from(new Set(validBatches.flatMap((b) => b.ids)));
+      const loadedRows: Array<typeof realisasi.$inferSelect> = [];
+      for (const idChunk of chunkArray(allIds, 500)) {
+        const part = await tx
+          .select()
+          .from(realisasi)
+          .where(
+            actor.role === 'opd'
+              ? and(inArray(realisasi.id, idChunk), eq(realisasi.kodeOpd, actor.kodeOpd))
+              : inArray(realisasi.id, idChunk),
+          );
+        loadedRows.push(...part);
+      }
+      const rowById = new Map(loadedRows.map((r) => [r.id, r]));
+
+      for (const batch of validBatches) {
+        const cleanVal = batch.sumberDana;
+        for (const id of batch.ids) {
+          const r = rowById.get(id);
+          if (!r) continue;
+          if (r.isLocked || r.statusRekon === 'FINAL_REKON') {
+            skippedLocked++;
+            continue;
+          }
+          const nextOpd = actor.role === 'opd' ? cleanVal : r.sumberDanaOpd;
+          const nextPerbend = actor.role === 'perbend' ? cleanVal : r.sumberDanaPerbend;
+          const nextKasda = actor.role === 'kasda' ? cleanVal : r.sumberDanaKasda;
+          const oldVal =
+            actor.role === 'opd'
+              ? r.sumberDanaOpd
+              : actor.role === 'perbend'
+                ? r.sumberDanaPerbend
+                : r.sumberDanaKasda;
+
+          const { statusRekon, sumberDanaFinal } = computeRekonOutcome(nextOpd, nextPerbend, nextKasda);
+          if (statusRekon === 'FINAL_OTOMATIS') {
+            autoFinalCount++;
+            touchedScopes.push({
+              tahun: r.tahun,
+              bulanIndex: r.bulanIndex,
+              bulan: r.bulan,
+              kodeOpd: r.kodeOpd,
+              namaOpd: r.namaOpd,
+            });
+          }
+
+          const patch: Partial<typeof realisasi.$inferInsert> = {
+            statusRekon,
+            sumberDanaFinal,
+            usulanSumberDana: '',
+            usulanOlehRole: '',
+            usulanOlehName: '',
+            usulanCatatan: '',
+            persetujuanRoles: [],
+            updatedAt: new Date(),
+          };
+          if (actor.role === 'opd') {
+            patch.sumberDanaOpd = cleanVal;
+            patch.opdUpdatedBy = actor.uid;
+          } else if (actor.role === 'perbend') {
+            patch.sumberDanaPerbend = cleanVal;
+            patch.perbendUpdatedBy = actor.uid;
+          } else {
+            patch.sumberDanaKasda = cleanVal;
+            patch.kasdaUpdatedBy = actor.uid;
+          }
+
+          await tx.update(realisasi).set(patch).where(eq(realisasi.id, r.id));
+          updated++;
+
+          logValues.push({
+            id: makeLogId('isb'),
+            realisasiId: r.id,
+            noSp2d: r.noSp2d,
+            kodeOpd: r.kodeOpd,
+            aksi,
+            levelPengisian: cleanLevel,
+            nilaiLama: clampStr(oldVal, LIMITS.sumberDana),
+            nilaiBaru: cleanVal,
+            catatan: clampStr(
+              catatan ||
+                `Pengisian otomatis berbasis DPA tunggal${statusRekon === 'FINAL_OTOMATIS' ? ' (Final Otomatis)' : ''}`,
+              LIMITS.catatan,
+            ),
+            actorUid: actor.uid,
+            actorName: formatActorLabel(actor),
+            actorRole: actor.role,
+          });
+        }
+      }
+
+      if (logValues.length) {
+        for (const chunk of chunkArray(logValues, 300)) {
+          await tx.insert(riwayat).values(chunk);
+        }
+      }
+
+      let autoBaCount = 0;
+      if (touchedScopes.length) {
+        autoBaCount = await maybeAutoCreateMonthlyBa(tx, touchedScopes);
+      }
+
+      return { updated, skippedLocked, autoFinalCount, autoBaCount };
+    });
+
+    res.json(result);
+  } catch (error) {
+    sendDbError(res, 'POST /api/realisasi/submit-role-bulk failed', error);
   }
 });
 
@@ -2287,10 +3061,8 @@ app.post('/api/ba-rekon', requireAuth, async (req: AuthRequest, res: Response) =
         );
       }
 
-      const existingCountRes = await tx.select({ count: sql<number>`count(*)::int` }).from(baRekon);
-      const seq = (existingCountRes[0]?.count ?? 0) + 1;
       const newBaId = sanitizeDocId(`ba_${tahun}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, LIMITS.docId);
-      const nomorBa = buildNomorBa(tahun, seq, kodeOpd || undefined);
+      const nomorBa = await generateUniqueNomorBa(tx, tahun, kodeOpd);
       const jumlahSamaOtomatis = eligible.filter((r) => r.statusRekon === 'FINAL_OTOMATIS').length;
       const jumlahSelisih = eligible.filter((r) => r.statusRekon === 'FINAL_REKON').length;
       const totalNilai = eligible.reduce((s, r) => s + (Number(r.nilaiRealisasi) || 0), 0);
@@ -2343,6 +3115,8 @@ app.post('/api/ba-rekon', requireAuth, async (req: AuthRequest, res: Response) =
         noSp2d: r.noSp2d,
         tanggalSp2d: r.tanggalSp2d || '',
         tanggalTransfer: r.tanggalTransfer || '',
+        noSpm: r.noSpm || '',
+        tanggalSpm: r.tanggalSpm || '',
         bulan: r.bulan,
         kodeOpd: r.kodeOpd,
         namaOpd: r.namaOpd,
@@ -2408,7 +3182,7 @@ app.post('/api/ba-rekon', requireAuth, async (req: AuthRequest, res: Response) =
 });
 
 app.get('/api/ba-rekon/:baId/items', requireAuth, async (req: AuthRequest, res: Response) => {
-  if (!requireActive(req, res)) return;
+  if (!requireCermatRole(req, res)) return;
   const p = req.profile!;
   const baId = String(req.params['baId'] || '').trim();
   try {
@@ -2422,9 +3196,9 @@ app.get('/api/ba-rekon/:baId/items', requireAuth, async (req: AuthRequest, res: 
       )
       .orderBy(asc(baRekonItems.kodeOpd), asc(baRekonItems.noSp2d));
 
-    // Enrich any older BA items missing tanggalSp2d / tanggalTransfer / uraian from realisasi
+    // Enrich any older BA items missing tanggalSp2d / tanggalTransfer / noSpm / tanggalSpm / uraian from realisasi
     const needIds = items
-      .filter((it) => !it.tanggalSp2d || !it.uraian)
+      .filter((it) => !it.tanggalSp2d || !it.noSpm || !it.tanggalSpm || !it.uraian)
       .map((it) => it.realisasiId)
       .filter(Boolean);
     if (needIds.length > 0) {
@@ -2433,6 +3207,8 @@ app.get('/api/ba-rekon/:baId/items', requireAuth, async (req: AuthRequest, res: 
           id: realisasi.id,
           tanggalSp2d: realisasi.tanggalSp2d,
           tanggalTransfer: realisasi.tanggalTransfer,
+          noSpm: realisasi.noSpm,
+          tanggalSpm: realisasi.tanggalSpm,
           uraian: realisasi.uraian,
         })
         .from(realisasi)
@@ -2445,6 +3221,8 @@ app.get('/api/ba-rekon/:baId/items', requireAuth, async (req: AuthRequest, res: 
           ...it,
           tanggalSp2d: it.tanggalSp2d || src.tanggalSp2d || '',
           tanggalTransfer: it.tanggalTransfer || src.tanggalTransfer || '',
+          noSpm: it.noSpm || src.noSpm || '',
+          tanggalSpm: it.tanggalSpm || src.tanggalSpm || '',
           uraian: it.uraian || src.uraian || '',
         };
       });
@@ -2458,35 +3236,220 @@ app.get('/api/ba-rekon/:baId/items', requireAuth, async (req: AuthRequest, res: 
   }
 });
 
+// 3-Role Consensus Finalization: all 3 roles must approve before DRAFT becomes FINAL
 app.post('/api/ba-rekon/:baId/finalize', requireAuth, async (req: AuthRequest, res: Response) => {
   const role = requireTriRole(req, res);
   if (!role) return;
   const actor = req.profile!;
   const baId = String(req.params['baId'] || '').trim();
   try {
-    const updated = await db
-      .update(baRekon)
-      .set({
-        statusBa: 'FINAL',
-        hapusDiusulkanOlehRole: '',
-        hapusDiusulkanOlehName: '',
-        hapusAlasan: '',
-        hapusPersetujuanRoles: [],
-        updatedAt: new Date(),
-      })
-      .where(
-        role === 'opd'
-          ? and(eq(baRekon.id, baId), eq(baRekon.kodeOpd, actor.kodeOpd), eq(baRekon.statusBa, 'DRAFT'))
-          : and(eq(baRekon.id, baId), eq(baRekon.statusBa, 'DRAFT')),
-      )
-      .returning({ id: baRekon.id });
-    if (!updated.length) {
-      res.status(404).json({ error: 'Draf Berita Acara Rekonsiliasi tidak ditemukan atau bukan milik Perangkat Daerah Anda.' });
+    const actorName = formatActorLabel(actor);
+    const out = await db.transaction(async (tx) => {
+      const found = await tx
+        .select()
+        .from(baRekon)
+        .where(
+          role === 'opd'
+            ? and(eq(baRekon.id, baId), eq(baRekon.kodeOpd, actor.kodeOpd))
+            : eq(baRekon.id, baId),
+        )
+        .limit(1);
+
+      if (!found.length) {
+        throw Object.assign(
+          new Error('Draf Berita Acara Rekonsiliasi tidak ditemukan atau bukan milik Perangkat Daerah Anda.'),
+          { status: 404 },
+        );
+      }
+      const ba = found[0];
+      if (ba.statusBa !== 'DRAFT') {
+        throw Object.assign(
+          new Error(
+            ba.statusBa === 'FINAL'
+              ? 'Berita Acara Rekonsiliasi ini sudah disahkan (Final).'
+              : 'Berita Acara Rekonsiliasi yang sudah dihapus tidak dapat disahkan.',
+          ),
+          { status: 400 },
+        );
+      }
+
+      const curApprovals = Array.isArray(ba.sahPersetujuanRoles) ? ba.sahPersetujuanRoles : [];
+      if (curApprovals.includes(role)) {
+        throw Object.assign(
+          new Error('Peran Anda sudah menyetujui pengesahan Berita Acara Rekonsiliasi ini. Menunggu persetujuan peran lainnya.'),
+          { status: 400 },
+        );
+      }
+
+      const nextApprovals = Array.from(new Set([...curApprovals, role]));
+      const consensusReached = THREE_ROLES.every((tr) => nextApprovals.includes(tr));
+
+      if (consensusReached) {
+        // Freeze signer identities at the moment BA transitions to FINAL for audit integrity
+        const profiles = await loadAllProfileLites(tx);
+        const liveSigners = buildBaSignersFromProfiles(profiles, {
+          kodeOpd: ba.kodeOpd,
+          namaOpd: ba.namaOpd,
+          manualOpd: ba.signers?.opd?.nama || ba.penandatanganOpd,
+          manualPerbend: ba.signers?.perbend?.nama || ba.penandatanganPerbend,
+          manualKasda: ba.signers?.kasda?.nama || ba.penandatanganKasda,
+        });
+        const pOpd = pickBestRoleProfile(profiles, 'opd', '', ba.kodeOpd);
+        const pPrb = pickBestRoleProfile(profiles, 'perbend', '', '');
+        const pKsd = pickBestRoleProfile(profiles, 'kasda', '', '');
+        const frozenSigners: BaSigners = {
+          opd: {
+            ...liveSigners.opd,
+            nama: toBaSignerInfo(pOpd, 'opd', ba.kodeOpd, ba.namaOpd).nama || liveSigners.opd.nama,
+            nip: pOpd?.nip || ba.signers?.opd?.nip || '',
+            jabatan: pOpd?.jabatan || ba.signers?.opd?.jabatan || liveSigners.opd.jabatan,
+            pangkatGolongan: pOpd?.pangkatGolongan || ba.signers?.opd?.pangkatGolongan || '',
+          },
+          perbend: {
+            ...liveSigners.perbend,
+            nama: toBaSignerInfo(pPrb, 'perbend', '', '').nama || liveSigners.perbend.nama,
+            nip: pPrb?.nip || ba.signers?.perbend?.nip || '',
+            jabatan: pPrb?.jabatan || ba.signers?.perbend?.jabatan || liveSigners.perbend.jabatan,
+            pangkatGolongan: pPrb?.pangkatGolongan || ba.signers?.perbend?.pangkatGolongan || '',
+          },
+          kasda: {
+            ...liveSigners.kasda,
+            nama: toBaSignerInfo(pKsd, 'kasda', '', '').nama || liveSigners.kasda.nama,
+            nip: pKsd?.nip || ba.signers?.kasda?.nip || '',
+            jabatan: pKsd?.jabatan || ba.signers?.kasda?.jabatan || liveSigners.kasda.jabatan,
+            pangkatGolongan: pKsd?.pangkatGolongan || ba.signers?.kasda?.pangkatGolongan || '',
+          },
+        };
+        await tx
+          .update(baRekon)
+          .set({
+            statusBa: 'FINAL',
+            penandatanganOpd: formatSignerSummary(frozenSigners.opd) || ba.penandatanganOpd,
+            penandatanganPerbend: formatSignerSummary(frozenSigners.perbend) || ba.penandatanganPerbend,
+            penandatanganKasda: formatSignerSummary(frozenSigners.kasda) || ba.penandatanganKasda,
+            signers: frozenSigners,
+            sahDiusulkanOlehRole: ba.sahDiusulkanOlehRole || role,
+            sahDiusulkanOlehName: ba.sahDiusulkanOlehName || actorName,
+            sahPersetujuanRoles: nextApprovals,
+            hapusDiusulkanOlehRole: '',
+            hapusDiusulkanOlehName: '',
+            hapusAlasan: '',
+            hapusPersetujuanRoles: [],
+            updatedAt: new Date(),
+          })
+          .where(eq(baRekon.id, baId));
+      } else {
+        await tx
+          .update(baRekon)
+          .set({
+            sahDiusulkanOlehRole: ba.sahDiusulkanOlehRole || role,
+            sahDiusulkanOlehName: ba.sahDiusulkanOlehName || actorName,
+            sahPersetujuanRoles: nextApprovals,
+            updatedAt: new Date(),
+          })
+          .where(eq(baRekon.id, baId));
+      }
+
+      await tx.insert(riwayat).values({
+        id: makeLogId('ba_sah'),
+        realisasiId: '',
+        noSp2d: '',
+        kodeOpd: ba.kodeOpd,
+        aksi: 'BA_REKON',
+        levelPengisian: 'SISTEM',
+        nilaiLama: clampStr(ba.nomorBa, LIMITS.sumberDana),
+        nilaiBaru: consensusReached
+          ? 'BA DISAHKAN (3/3 SETUJU)'
+          : `SETUJU PENGESAHAN BA (${nextApprovals.length}/3)`,
+        catatan: clampStr(
+          consensusReached
+            ? 'Berita Acara Rekonsiliasi resmi disahkan berdasarkan persetujuan tiga pihak (Perangkat Daerah, Perbendaharaan, dan Kas Daerah).'
+            : `Menyetujui pengesahan Berita Acara Rekonsiliasi (${nextApprovals.length}/3 pihak)`,
+          LIMITS.catatan,
+        ),
+        actorUid: actor.uid,
+        actorName,
+        actorRole: role,
+      });
+
+      return { ok: true, finalized: consensusReached, persetujuanRoles: nextApprovals };
+    });
+    res.json(out);
+  } catch (error) {
+    const e = error as { status?: number; message?: string };
+    if (e.status) {
+      res.status(e.status).json({ error: e.message });
       return;
     }
-    res.json({ ok: true });
-  } catch (error) {
     sendDbError(res, 'POST /api/ba-rekon/:baId/finalize failed', error);
+  }
+});
+
+app.post('/api/ba-rekon/:baId/reject-finalize', requireAuth, async (req: AuthRequest, res: Response) => {
+  const role = requireTriRole(req, res);
+  if (!role) return;
+  const actor = req.profile!;
+  const baId = String(req.params['baId'] || '').trim();
+  const body = req.body as { alasan?: string };
+  const cleanAlasan = clampStr(body.alasan, LIMITS.catatan);
+
+  try {
+    const actorName = formatActorLabel(actor);
+    const out = await db.transaction(async (tx) => {
+      const found = await tx
+        .select()
+        .from(baRekon)
+        .where(
+          role === 'opd'
+            ? and(eq(baRekon.id, baId), eq(baRekon.kodeOpd, actor.kodeOpd))
+            : eq(baRekon.id, baId),
+        )
+        .limit(1);
+
+      if (!found.length) {
+        throw Object.assign(new Error('Berita Acara Rekonsiliasi tidak ditemukan atau bukan milik Perangkat Daerah Anda.'), { status: 404 });
+      }
+      const ba = found[0];
+      if (ba.statusBa !== 'DRAFT' || !(Array.isArray(ba.sahPersetujuanRoles) && ba.sahPersetujuanRoles.length > 0)) {
+        throw Object.assign(new Error('Tidak ada usulan pengesahan aktif untuk draf Berita Acara Rekonsiliasi ini.'), { status: 400 });
+      }
+
+      await tx
+        .update(baRekon)
+        .set({
+          sahDiusulkanOlehRole: '',
+          sahDiusulkanOlehName: '',
+          sahPersetujuanRoles: [],
+          updatedAt: new Date(),
+        })
+        .where(eq(baRekon.id, baId));
+
+      await tx.insert(riwayat).values({
+        id: makeLogId('ba_tsah'),
+        realisasiId: '',
+        noSp2d: '',
+        kodeOpd: ba.kodeOpd,
+        aksi: 'BA_REKON',
+        levelPengisian: 'SISTEM',
+        nilaiLama: clampStr(ba.nomorBa, LIMITS.sumberDana),
+        nilaiBaru: 'BATAL USULAN PENGESAHAN BA',
+        catatan: cleanAlasan || 'Usulan pengesahan draf Berita Acara Rekonsiliasi ditolak / dibatalkan.',
+        actorUid: actor.uid,
+        actorName,
+        actorRole: role,
+      });
+
+      return { rejected: true };
+    });
+
+    res.json(out);
+  } catch (error) {
+    const e = error as { status?: number; message?: string };
+    if (e.status) {
+      res.status(e.status).json({ error: e.message });
+      return;
+    }
+    sendDbError(res, 'POST /api/ba-rekon/:baId/reject-finalize failed', error);
   }
 });
 
@@ -2975,13 +3938,59 @@ app.post('/api/admin/delete-realisasi', requireAuth, async (req: AuthRequest, re
   if (!requireAdmin(req, res)) return;
   const actor = req.profile!;
   const { ids, label } = req.body as { ids?: string[]; label?: string };
-  const cleanIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+  const cleanIds = Array.isArray(ids) ? Array.from(new Set(ids.filter(Boolean))) : [];
   if (!cleanIds.length) {
     res.json({ deleted: 0 });
     return;
   }
   try {
     await db.transaction(async (tx) => {
+      // Protect rows already bound to active BA Rekon (DRAFT or FINAL)
+      const activeBaRefs: Array<{ nomorBa: string; statusBa: string }> = [];
+      let protectedCount = 0;
+
+      for (const chunk of chunkArray(cleanIds, 500)) {
+        const boundRealisasi = await tx
+          .select({ id: realisasi.id, baRekonId: realisasi.baRekonId })
+          .from(realisasi)
+          .where(and(inArray(realisasi.id, chunk), ne(realisasi.baRekonId, '')));
+        const boundBaIds = Array.from(new Set(boundRealisasi.map((r) => r.baRekonId).filter(Boolean)));
+        if (boundBaIds.length) {
+          const bas = await tx
+            .select({ id: baRekon.id, nomorBa: baRekon.nomorBa, statusBa: baRekon.statusBa })
+            .from(baRekon)
+            .where(and(inArray(baRekon.id, boundBaIds), ne(baRekon.statusBa, 'DIHAPUS')));
+          const activeSet = new Set(bas.map((b) => b.id));
+          protectedCount += boundRealisasi.filter((r) => activeSet.has(r.baRekonId)).length;
+          activeBaRefs.push(...bas.map((b) => ({ nomorBa: b.nomorBa, statusBa: b.statusBa })));
+        }
+
+        const itemRefs = await tx
+          .select({
+            realisasiId: baRekonItems.realisasiId,
+            nomorBa: baRekon.nomorBa,
+            statusBa: baRekon.statusBa,
+          })
+          .from(baRekonItems)
+          .innerJoin(baRekon, eq(baRekonItems.baRekonId, baRekon.id))
+          .where(and(inArray(baRekonItems.realisasiId, chunk), ne(baRekon.statusBa, 'DIHAPUS')));
+        if (itemRefs.length) {
+          protectedCount = Math.max(protectedCount, new Set(itemRefs.map((x) => x.realisasiId)).size);
+          activeBaRefs.push(...itemRefs.map((x) => ({ nomorBa: x.nomorBa, statusBa: x.statusBa })));
+        }
+      }
+
+      if (activeBaRefs.length > 0) {
+        const baNames = Array.from(new Set(activeBaRefs.map((b) => `${b.nomorBa} (${b.statusBa === 'FINAL' ? 'Sah' : 'Draf'})`)));
+        const shown = baNames.slice(0, 3).join(', ') + (baNames.length > 3 ? ` +${baNames.length - 3} lainnya` : '');
+        throw Object.assign(
+          new Error(
+            `Penghapusan ditolak: ${protectedCount} transaksi pada periode ini sudah masuk dalam Berita Acara Rekonsiliasi aktif (${shown}). Hapus draf Berita Acara tersebut terlebih dahulu melalui persetujuan tiga peran sebelum menghapus data realisasi.`,
+          ),
+          { status: 400 },
+        );
+      }
+
       for (const chunk of chunkArray(cleanIds, 500)) {
         await tx.delete(realisasi).where(inArray(realisasi.id, chunk));
       }
@@ -3002,12 +4011,17 @@ app.post('/api/admin/delete-realisasi', requireAuth, async (req: AuthRequest, re
     });
     res.json({ deleted: cleanIds.length });
   } catch (error) {
+    const e = error as { status?: number; message?: string };
+    if (e.status) {
+      res.status(e.status).json({ error: e.message });
+      return;
+    }
     sendDbError(res, 'POST /api/admin/delete-realisasi failed', error);
   }
 });
 
 app.post('/api/admin/clear-all', requireAuth, async (req: AuthRequest, res: Response) => {
-  if (!requireAdmin(req, res)) return;
+  if (!requireRealAdmin(req, res)) return;
   const actor = req.profile!;
   try {
     const counts = await db.transaction(async (tx) => {
@@ -3062,7 +4076,415 @@ app.post('/api/admin/clear-all', requireAuth, async (req: AuthRequest, res: Resp
   }
 });
 
-// Mount Vite in dev or static dist/ in prod
+// === REGISTER SP2D PENCAIRAN (SIPD) ===
+function detectJenisSp2dFallback(noSp2d: string): string {
+  const u = (noSp2d || '').toUpperCase();
+  if (u.includes('/GU/')) return 'GU';
+  if (u.includes('/LS/')) return 'LS';
+  if (u.includes('/UP/')) return 'UP';
+  if (u.includes('/TU/')) return 'TU';
+  return 'LAINNYA';
+}
+
+app.get('/api/register-sp2d', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (!requireCermatRole(req, res)) return;
+  const p = req.profile!;
+  const isOpdUser = p.role === 'opd';
+  const rawTahun = String(req.query['tahun'] || '').trim();
+  const parsedTahun =
+    rawTahun && rawTahun.toUpperCase() !== 'ALL' ? Math.trunc(Number(rawTahun)) : null;
+  const tahunFilter =
+    parsedTahun !== null && Number.isFinite(parsedTahun) && parsedTahun >= 2000 && parsedTahun <= 2100
+      ? parsedTahun
+      : null;
+
+  try {
+    const regConds = [];
+    if (isOpdUser) regConds.push(eq(registerSp2d.kodeOpd, p.kodeOpd));
+    if (tahunFilter !== null) regConds.push(eq(registerSp2d.tahun, tahunFilter));
+    const regWhere = regConds.length ? and(...regConds) : undefined;
+
+    const rlConds = [];
+    if (isOpdUser) rlConds.push(eq(realisasi.kodeOpd, p.kodeOpd));
+    if (tahunFilter !== null) rlConds.push(eq(realisasi.tahun, tahunFilter));
+    const rlWhere = rlConds.length ? and(...rlConds) : undefined;
+
+    const [regRows, rlAggRows] = await Promise.all([
+      regWhere
+        ? db
+            .select()
+            .from(registerSp2d)
+            .where(regWhere)
+            .orderBy(asc(registerSp2d.tahun), asc(registerSp2d.bulanIndex), asc(registerSp2d.tanggalPencairan), asc(registerSp2d.noSp2d))
+        : db
+            .select()
+            .from(registerSp2d)
+            .orderBy(asc(registerSp2d.tahun), asc(registerSp2d.bulanIndex), asc(registerSp2d.tanggalPencairan), asc(registerSp2d.noSp2d)),
+      rlWhere
+        ? db
+            .select({
+              noSp2d: realisasi.noSp2d,
+              kodeOpd: sql<string>`min(${realisasi.kodeOpd})`,
+              namaOpd: sql<string>`min(${realisasi.namaOpd})`,
+              tanggalSp2d: sql<string>`min(${realisasi.tanggalSp2d})`,
+              bulan: sql<string>`min(${realisasi.bulan})`,
+              barisCount: sql<number>`count(*)::int`,
+              totalNilai: sql<number>`coalesce(sum(${realisasi.nilaiRealisasi}), 0)::double precision`,
+            })
+            .from(realisasi)
+            .where(rlWhere)
+            .groupBy(realisasi.noSp2d)
+        : db
+            .select({
+              noSp2d: realisasi.noSp2d,
+              kodeOpd: sql<string>`min(${realisasi.kodeOpd})`,
+              namaOpd: sql<string>`min(${realisasi.namaOpd})`,
+              tanggalSp2d: sql<string>`min(${realisasi.tanggalSp2d})`,
+              bulan: sql<string>`min(${realisasi.bulan})`,
+              barisCount: sql<number>`count(*)::int`,
+              totalNilai: sql<number>`coalesce(sum(${realisasi.nilaiRealisasi}), 0)::double precision`,
+            })
+            .from(realisasi)
+            .groupBy(realisasi.noSp2d),
+    ]);
+
+    const rlMap = new Map<string, (typeof rlAggRows)[number]>();
+    for (const r of rlAggRows) {
+      const key = String(r.noSp2d || '').replace(/\s+/g, ' ').trim().toUpperCase();
+      if (key) rlMap.set(key, r);
+    }
+
+    const matchedKeys = new Set<string>();
+    const byJenisMap = new Map<
+      string,
+      {
+        jenis: string;
+        totalSp2d: number;
+        totalBruto: number;
+        klopCount: number;
+        selisihCount: number;
+        belumRealisasiCount: number;
+      }
+    >();
+
+    let totalBruto = 0;
+    let totalRealisasiMatched = 0;
+    let klopCount = 0;
+    let selisihCount = 0;
+    let belumRealisasiCount = 0;
+
+    const items = regRows.map((reg) => {
+      const key = String(reg.noSp2d || '').replace(/\s+/g, ' ').trim().toUpperCase();
+      const matched = rlMap.get(key);
+      if (matched) matchedKeys.add(key);
+
+      const realisasiCount = matched ? Number(matched.barisCount) || 0 : 0;
+      const realisasiTotal = matched ? Number(matched.totalNilai) || 0 : 0;
+      const bruto = Number(reg.bruto) || 0;
+      const selisih = bruto - realisasiTotal;
+      const matchStatus =
+        realisasiCount === 0
+          ? 'BELUM_ADA_REALISASI'
+          : Math.abs(selisih) < 1
+            ? 'KLOP'
+            : 'SELISIH';
+
+      totalBruto += bruto;
+      totalRealisasiMatched += realisasiTotal;
+      if (matchStatus === 'KLOP') klopCount++;
+      else if (matchStatus === 'SELISIH') selisihCount++;
+      else belumRealisasiCount++;
+
+      const jenis = reg.jenisSp2d || detectJenisSp2dFallback(reg.noSp2d);
+      const jEntry = byJenisMap.get(jenis) || {
+        jenis,
+        totalSp2d: 0,
+        totalBruto: 0,
+        klopCount: 0,
+        selisihCount: 0,
+        belumRealisasiCount: 0,
+      };
+      jEntry.totalSp2d++;
+      jEntry.totalBruto += bruto;
+      if (matchStatus === 'KLOP') jEntry.klopCount++;
+      else if (matchStatus === 'SELISIH') jEntry.selisihCount++;
+      else jEntry.belumRealisasiCount++;
+      byJenisMap.set(jenis, jEntry);
+
+      return {
+        ...reg,
+        jenisSp2d: jenis,
+        realisasiCount,
+        realisasiTotal,
+        selisih,
+        matchStatus,
+      };
+    });
+
+    const unmatchedRealisasiSp2d = [];
+    for (const [key, r] of rlMap.entries()) {
+      if (!matchedKeys.has(key)) {
+        unmatchedRealisasiSp2d.push({
+          noSp2d: r.noSp2d,
+          kodeOpd: r.kodeOpd || '',
+          namaOpd: r.namaOpd || '',
+          tanggalSp2d: r.tanggalSp2d || '',
+          bulan: r.bulan || '',
+          jenisSp2d: detectJenisSp2dFallback(r.noSp2d),
+          barisCount: Number(r.barisCount) || 0,
+          totalNilai: Number(r.totalNilai) || 0,
+        });
+      }
+    }
+
+    sendJsonCompressed(req, res, {
+      items,
+      summary: {
+        totalSp2d: items.length,
+        totalBruto,
+        totalRealisasiMatched,
+        klopCount,
+        selisihCount,
+        belumRealisasiCount,
+        byJenis: Array.from(byJenisMap.values()).sort((a, b) => b.totalSp2d - a.totalSp2d),
+      },
+      unmatchedRealisasiSp2d,
+    });
+  } catch (error) {
+    sendDbError(res, 'GET /api/register-sp2d failed', error);
+  }
+});
+
+app.post('/api/import/register-sp2d', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  const actor = req.profile!;
+  const body = req.body as {
+    rows?: Array<{
+      noSp2d?: string;
+      tanggalPembuatan?: string;
+      tanggalPencairan?: string;
+      bulan?: string;
+      bulanIndex?: number;
+      tahun?: number;
+      kodeOpd?: string;
+      unitSkpd?: string;
+      namaPenerima?: string;
+      keterangan?: string;
+      jenisSp2d?: string;
+      bruto?: number;
+    }>;
+    skipExisting?: boolean;
+    writeAuditLog?: boolean;
+  };
+  const inputRows = Array.isArray(body.rows) ? body.rows : [];
+  const skipExisting = body.skipExisting !== false;
+  if (!inputRows.length) {
+    res.status(400).json({ error: 'Tidak ada baris Register SP2D untuk diimpor.' });
+    return;
+  }
+
+  try {
+    const opds = await db.select().from(opdList);
+    const opdByName = new Map<string, string>();
+    for (const o of opds) {
+      const k = o.namaOpd.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      if (k) opdByName.set(k, o.kodeOpd);
+    }
+
+    const sanitizedMap = new Map<
+      string,
+      {
+        id: string;
+        noSp2d: string;
+        tanggalPembuatan: string;
+        tanggalPencairan: string;
+        bulan: string;
+        bulanIndex: number;
+        tahun: number;
+        kodeOpd: string;
+        unitSkpd: string;
+        namaPenerima: string;
+        keterangan: string;
+        jenisSp2d: string;
+        bruto: number;
+      }
+    >();
+
+    for (const raw of inputRows) {
+      const noSp2d = clampStr(String(raw.noSp2d || '').replace(/\s+/g, ' ').trim(), LIMITS.noSp2d);
+      if (!noSp2d) continue;
+      const key = noSp2d.toUpperCase();
+      const unitSkpd = clampStr(raw.unitSkpd || '', LIMITS.namaOpd);
+      const normName = unitSkpd.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const kodeOpd = clampStr(raw.kodeOpd || opdByName.get(normName) || '', LIMITS.kodeOpd);
+      const tahun = Math.trunc(Number(raw.tahun) || new Date().getFullYear());
+      if (tahun < 2000 || tahun > 2100) continue;
+      const bulanIndex = Math.max(0, Math.min(12, Math.trunc(Number(raw.bulanIndex) || 0)));
+      const bruto = Number(raw.bruto);
+      const jenisSp2d = clampStr(
+        String(raw.jenisSp2d || detectJenisSp2dFallback(noSp2d)).toUpperCase().replace(/[^A-Z]/g, '') ||
+          detectJenisSp2dFallback(noSp2d),
+        20,
+      );
+
+      sanitizedMap.set(key, {
+        id: `reg_${hashKey(key)}`,
+        noSp2d,
+        tanggalPembuatan: clampStr(raw.tanggalPembuatan || '', LIMITS.tanggalSp2d),
+        tanggalPencairan: clampStr(raw.tanggalPencairan || '', LIMITS.tanggalTransfer),
+        bulan: clampStr(raw.bulan || '', 20),
+        bulanIndex,
+        tahun,
+        kodeOpd,
+        unitSkpd,
+        namaPenerima: clampStr(raw.namaPenerima || '', LIMITS.penandatangan),
+        keterangan: clampStr(raw.keterangan || '', LIMITS.uraian),
+        jenisSp2d,
+        bruto: Number.isFinite(bruto) ? bruto : 0,
+      });
+    }
+
+    const rows = Array.from(sanitizedMap.values());
+    if (!rows.length) {
+      res.status(400).json({ error: 'Tidak ada baris Register SP2D yang valid.' });
+      return;
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select({ noSp2d: registerSp2d.noSp2d })
+        .from(registerSp2d)
+        .where(inArray(registerSp2d.noSp2d, rows.map((r) => r.noSp2d)));
+      const existingSet = new Set(existingRows.map((r) => r.noSp2d.toUpperCase()));
+
+      let inserted = 0;
+      let updated = 0;
+      let skipped = 0;
+
+      const toWrite: typeof rows = [];
+      for (const r of rows) {
+        if (existingSet.has(r.noSp2d.toUpperCase())) {
+          if (skipExisting) {
+            skipped++;
+            continue;
+          }
+          updated++;
+        } else {
+          inserted++;
+        }
+        toWrite.push(r);
+      }
+
+      const CHUNK = 300;
+      for (let i = 0; i < toWrite.length; i += CHUNK) {
+        const chunk = toWrite.slice(i, i + CHUNK);
+        await tx
+          .insert(registerSp2d)
+          .values(chunk)
+          .onConflictDoUpdate({
+            target: registerSp2d.noSp2d,
+            set: {
+              tanggalPembuatan: sql`excluded.tanggal_pembuatan`,
+              tanggalPencairan: sql`excluded.tanggal_pencairan`,
+              bulan: sql`excluded.bulan`,
+              bulanIndex: sql`excluded.bulan_index`,
+              tahun: sql`excluded.tahun`,
+              kodeOpd: sql`excluded.kode_opd`,
+              unitSkpd: sql`excluded.unit_skpd`,
+              namaPenerima: sql`excluded.nama_penerima`,
+              keterangan: sql`excluded.keterangan`,
+              jenisSp2d: sql`excluded.jenis_sp2d`,
+              bruto: sql`excluded.bruto`,
+              updatedAt: new Date(),
+            },
+          });
+      }
+
+      if (body.writeAuditLog !== false) {
+        await tx.insert(riwayat).values({
+          id: makeLogId('imp_reg'),
+          realisasiId: '',
+          noSp2d: '',
+          kodeOpd: '',
+          aksi: 'IMPOR_DATA',
+          levelPengisian: 'SISTEM',
+          nilaiLama: '-',
+          nilaiBaru: `${inserted} baru, ${updated} perbarui`,
+          catatan: clampStr(
+            `Impor Register SP2D Pencairan: ${inserted} baru, ${updated} diperbarui, ${skipped} dilewati`,
+            LIMITS.catatan,
+          ),
+          actorUid: actor.uid,
+          actorName: clampStr(actor.displayName || actor.email, LIMITS.displayName),
+          actorRole: actor.role,
+        });
+      }
+
+      return { inserted, updated, skipped };
+    });
+
+    res.json(result);
+  } catch (error) {
+    sendDbError(res, 'POST /api/import/register-sp2d failed', error);
+  }
+});
+
+app.delete('/api/register-sp2d', requireAuth, async (req: AuthRequest, res: Response) => {
+  if (!requireRealAdmin(req, res)) return;
+  const actor = req.profile!;
+  const rawTahun = String(req.query['tahun'] || '').trim();
+  const parsedTahun = rawTahun ? Math.trunc(Number(rawTahun)) : null;
+  const tahunFilter =
+    parsedTahun !== null && Number.isFinite(parsedTahun) && parsedTahun >= 2000 && parsedTahun <= 2100
+      ? parsedTahun
+      : null;
+
+  try {
+    const deleted = await db.transaction(async (tx) => {
+      const [cnt] =
+        tahunFilter !== null
+          ? await tx
+              .select({ c: sql<number>`count(*)::int` })
+              .from(registerSp2d)
+              .where(eq(registerSp2d.tahun, tahunFilter))
+          : await tx.select({ c: sql<number>`count(*)::int` }).from(registerSp2d);
+
+      if (tahunFilter !== null) {
+        await tx.delete(registerSp2d).where(eq(registerSp2d.tahun, tahunFilter));
+      } else {
+        await tx.delete(registerSp2d);
+      }
+
+      const deletedCount = cnt?.c ?? 0;
+      await tx.insert(riwayat).values({
+        id: makeLogId('del_reg'),
+        realisasiId: '',
+        noSp2d: '',
+        kodeOpd: '',
+        aksi: 'IMPOR_DATA',
+        levelPengisian: 'SISTEM',
+        nilaiLama: `${deletedCount} SP2D`,
+        nilaiBaru: 'DIHAPUS',
+        catatan: clampStr(
+          tahunFilter !== null
+            ? `Hapus Register SP2D Pencairan TA ${tahunFilter}`
+            : 'Hapus seluruh Register SP2D Pencairan',
+          LIMITS.catatan,
+        ),
+        actorUid: actor.uid,
+        actorName: clampStr(actor.displayName || actor.email, LIMITS.displayName),
+        actorRole: actor.role,
+      });
+
+      return deletedCount;
+    });
+
+    res.json({ deleted });
+  } catch (error) {
+    sendDbError(res, 'DELETE /api/register-sp2d failed', error);
+  }
+});
+
 async function start() {
   if (!IS_PROD) {
     const vite = await createViteServer({

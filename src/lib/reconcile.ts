@@ -111,7 +111,7 @@ export function todayIso(): string {
 export function buildNomorBa(tahun: number, seq: number, kodeOpd?: string): string {
   const pad = String(seq).padStart(3, '0');
   if (kodeOpd) {
-    const cleanOpd = kodeOpd.replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12);
+    const cleanOpd = kodeOpd.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 50);
     return `BA-REKON/${cleanOpd}/${tahun}/${pad}`;
   }
   return `BA-REKON/APBD/${tahun}/${pad}`;

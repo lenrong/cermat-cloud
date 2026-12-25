@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Logo Portal Perbendaharaan BPKAD Kabupaten Mamuju">
+  <defs>
+    <linearGradient id="pp-shield-bg" x1="12" y1="6" x2="52" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="55%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#090D16" />
+    </linearGradient>
+    <linearGradient id="pp-shield-stroke" x1="10" y1="4" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="50%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+    <linearGradient id="pp-streams" x1="18" y1="13" x2="46" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#93C5FD" />
+      <stop offset="100%" stop-color="#60A5FA" />
+    </linearGradient>
+    <linearGradient id="pp-gold" x1="20" y1="24" x2="44" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A" />
+      <stop offset="50%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Treasury Shield -->
+  <path
+    d="M32 4L54 12.2V30.4C54 44.8 44.4 55.2 32 59.6C19.6 55.2 10 44.8 10 30.4V12.2L32 4Z"
+    fill="url(#pp-shield-bg)"
+    stroke="url(#pp-shield-stroke)"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+
+  <!-- Inner Subtle Bevel -->
+  <path
+    d="M32 8.2L50 15V30.2C50 42.3 42.1 51.1 32 55C21.9 51.1 14 42.3 14 30.2V15L32 8.2Z"
+    stroke="#94A3B8"
+    stroke-opacity="0.22"
+    stroke-width="1"
+    stroke-linejoin="round"
+  />
+
+  <!-- Three Converging Streams (OPD, Perbendaharaan, Kasda) -->
+  <path
+    d="M19 18.5C24.5 18.5 27.5 21.5 32 25.5"
+    stroke="url(#pp-streams)"
+    stroke-width="2.6"
+    stroke-linecap="round"
+  />
+  <path
+    d="M32 13.5V25.5"
+    stroke="#BAE6FD"
+    stroke-width="2.6"
+    stroke-linecap="round"
+  />
+  <path
+    d="M45 18.5C39.5 18.5 36.5 21.5 32 25.5"
+    stroke="url(#pp-streams)"
+    stroke-width="2.6"
+    stroke-linecap="round"
+  />
+
+  <!-- Consensus Gold Convergence Node -->
+  <circle cx="32" cy="25.5" r="3.2" fill="url(#pp-gold)" />
+  <circle cx="32" cy="25.5" r="1.2" fill="#FEF3C7" />
+
+  <!-- Verification Checkmark (Akuntabilitas & Validasi SP2D) -->
+  <path
+    d="M21.5 35.5L29.5 43.2L43.5 29"
+    stroke="#F8FAFC"
+    stroke-width="3.4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Mandar-inspired Sovereign Base Arc -->
+  <path
+    d="M21.5 47.5Q32 52.2 42.5 47.5"
+    stroke="url(#pp-gold)"
+    stroke-width="2"
+    stroke-linecap="round"
+  />
+</svg>

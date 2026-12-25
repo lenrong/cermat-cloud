@@ -1,15 +1,29 @@
 import { useState, type FormEvent } from 'react';
-import { ShieldCheck, FileSpreadsheet, Lock, ArrowRight, LogOut, Clock, KeyRound } from 'lucide-react';
+import { ShieldCheck, FileSpreadsheet, Lock, ArrowRight, LogOut, Clock, KeyRound, Calendar } from 'lucide-react';
 import type { UserProfile } from '../types';
+import { PerbendaharaanLogo } from './PerbendaharaanLogo';
 
 interface LoginScreenProps {
   onLogin: () => void;
   onLocalLogin: (username: string, password: string) => Promise<void>;
   loading: boolean;
   error: string;
+  selectedTahun: string;
+  availableYears: number[];
+  onChangeTahun: (tahun: string) => void;
+  onBackToPortal?: () => void;
 }
 
-export function LoginScreen({ onLogin, onLocalLogin, loading, error }: LoginScreenProps) {
+export function LoginScreen({
+  onLogin,
+  onLocalLogin,
+  loading,
+  error,
+  selectedTahun,
+  availableYears,
+  onChangeTahun,
+  onBackToPortal,
+}: LoginScreenProps) {
   const [mode, setMode] = useState<'google' | 'local'>('google');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -35,7 +49,22 @@ export function LoginScreen({ onLogin, onLocalLogin, loading, error }: LoginScre
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen flex flex-col bg-slate-50">
+      {onBackToPortal && (
+        <div className="bg-slate-900 text-white px-6 py-3 flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2.5 font-semibold">
+            <PerbendaharaanLogo className="w-7 h-7 shrink-0" />
+            <span>CERMAT CLOUD — Portal Perbendaharaan BPKAD Mamuju</span>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToPortal}
+            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg font-medium transition-colors cursor-pointer"
+          >
+            ← Kembali ke Portal Utama
+          </button>
+        </div>
+      )}
       <div className="flex-1 max-w-6xl w-full mx-auto px-6 py-12 grid lg:grid-cols-12 gap-12 items-center">
         <div className="lg:col-span-7 space-y-6">
           <div className="text-xs font-medium tracking-wide text-blue-700">
@@ -45,7 +74,7 @@ export function LoginScreen({ onLogin, onLocalLogin, loading, error }: LoginScre
             CERMAT CLOUD
           </h1>
           <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-            Kelola sumber dana realisasi Surat Perintah Pencairan Dana (SP2D) APBD versi Perangkat Daerah (SKPD/OPD), Perbendaharaan, Kas Daerah, dan Keputusan Final dengan mekanisme penguncian nomor SP2D. Dokumen Pelaksanaan Anggaran (DPA) berfungsi sebagai pembanding dan daftar pilihan resmi.
+            Kelola sumber dana realisasi Surat Perintah Pencairan Dana (SP2D) APBD versi Perangkat Daerah (SKPD/OPD), Perbendaharaan, Kas Daerah, dan Keputusan Final dengan mekanisme penguncian nomor SP2D.
           </p>
 
           <div className="grid sm:grid-cols-3 gap-6 pt-4 border-t border-slate-200">
@@ -78,8 +107,28 @@ export function LoginScreen({ onLogin, onLocalLogin, loading, error }: LoginScre
             <div className="space-y-1.5">
               <h2 className="text-xl font-semibold text-slate-900">Masuk ke Ruang Kerja</h2>
               <p className="text-sm text-slate-600">
-                Masuk menggunakan akun Google atau akun sementara yang dibuat oleh Administrator Sistem.
+                Pilih Tahun Anggaran, lalu masuk menggunakan akun Google atau akun sementara dari Administrator Sistem.
               </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="login-tahun-anggaran" className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <Calendar className="w-3.5 h-3.5 text-blue-700" />
+                <span>Tahun Anggaran</span>
+              </label>
+              <select
+                id="login-tahun-anggaran"
+                value={selectedTahun}
+                onChange={(e) => onChangeTahun(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-medium text-slate-900 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+              >
+                <option value="ALL">Semua Tahun Anggaran</option>
+                {availableYears.map((y) => (
+                  <option key={y} value={String(y)}>
+                    Tahun Anggaran {y}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="grid grid-cols-2 border-b border-slate-200 text-xs font-medium">
@@ -125,7 +174,7 @@ export function LoginScreen({ onLogin, onLocalLogin, loading, error }: LoginScre
                   type="button"
                   onClick={onLogin}
                   disabled={loading}
-                  className="w-full flex items-center justify-center gap-2.5 px-4 py-3 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  className="w-full flex items-center justify-center gap-2.5 px-4 py-3 disabled:opacity-60 bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <span>{loading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
@@ -177,7 +226,7 @@ export function LoginScreen({ onLogin, onLocalLogin, loading, error }: LoginScre
                 <button
                   type="submit"
                   disabled={localBusy}
-                  className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  className="w-full flex items-center justify-center gap-2 px-4 py-3 disabled:opacity-60 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <KeyRound className="w-4 h-4 shrink-0" />
                   <span>{localBusy ? 'Memverifikasi...' : 'Masuk Akun Sementara'}</span>

@@ -62,6 +62,7 @@ export function RekonsiliasiView({
   onReject,
 }: RekonsiliasiViewProps) {
   const [filterMode, setFilterMode] = useState<'PERLU_REKON' | 'FINAL_REKON'>('PERLU_REKON');
+  const [tahunFilter, setTahunFilter] = useState<string>('ALL');
   const [bulanFilter, setBulanFilter] = useState<string>('ALL');
   const [opdFilter, setOpdFilter] = useState<string>('ALL');
   const [subFilter, setSubFilter] = useState<'ALL' | 'UNPROPOSED' | 'NEED_MY_APPROVAL' | 'WAITING_OTHERS'>('ALL');
@@ -86,16 +87,30 @@ export function RekonsiliasiView({
 
   useEffect(() => {
     setPage(1);
-  }, [filterMode, bulanFilter, opdFilter, subFilter]);
+  }, [filterMode, tahunFilter, bulanFilter, opdFilter, subFilter]);
+
+  const tahunOptions = useMemo(() => {
+    const set = new Set<number>();
+    for (const r of realisasi) {
+      if (r.statusRekon !== 'PERLU_REKON' && r.statusRekon !== 'FINAL_REKON') continue;
+      if (r.tahun) set.add(r.tahun);
+    }
+    return Array.from(set).sort((a, b) => b - a);
+  }, [realisasi]);
 
   const allMasterNames = useMemo(
     () => Array.from(new Set(masterSources.map((m) => m.namaSumber))).sort((a, b) => a.localeCompare(b)),
     [masterSources],
   );
 
+  const yearScopedRealisasi = useMemo(
+    () => (tahunFilter === 'ALL' ? realisasi : realisasi.filter((r) => String(r.tahun) === tahunFilter)),
+    [realisasi, tahunFilter],
+  );
+
   const monthOptions = useMemo(() => {
     const map = new Map<string, { key: string; label: string; tahun: number; bulanIndex: number }>();
-    for (const r of realisasi) {
+    for (const r of yearScopedRealisasi) {
       if (r.statusRekon !== 'PERLU_REKON' && r.statusRekon !== 'FINAL_REKON') continue;
       const key = `${r.tahun}-${String(r.bulanIndex).padStart(2, '0')}`;
       if (!map.has(key)) {
@@ -103,28 +118,28 @@ export function RekonsiliasiView({
       }
     }
     return Array.from(map.values()).sort((a, b) => a.tahun - b.tahun || a.bulanIndex - b.bulanIndex);
-  }, [realisasi]);
+  }, [yearScopedRealisasi]);
 
   const opdOptions = useMemo(() => {
     const map = new Map<string, string>();
-    for (const r of realisasi) {
+    for (const r of yearScopedRealisasi) {
       if (r.statusRekon !== 'PERLU_REKON' && r.statusRekon !== 'FINAL_REKON') continue;
       if (!map.has(r.kodeOpd)) map.set(r.kodeOpd, r.namaOpd || r.kodeOpd);
     }
     return Array.from(map.entries()).sort((a, b) => a[1].localeCompare(b[1]));
-  }, [realisasi]);
+  }, [yearScopedRealisasi]);
 
   const perluCount = useMemo(
-    () => realisasi.filter((r) => r.statusRekon === 'PERLU_REKON').length,
-    [realisasi],
+    () => yearScopedRealisasi.filter((r) => r.statusRekon === 'PERLU_REKON').length,
+    [yearScopedRealisasi],
   );
   const resolvedCount = useMemo(
-    () => realisasi.filter((r) => r.statusRekon === 'FINAL_REKON').length,
-    [realisasi],
+    () => yearScopedRealisasi.filter((r) => r.statusRekon === 'FINAL_REKON').length,
+    [yearScopedRealisasi],
   );
 
   const filteredRows = useMemo(() => {
-    return realisasi.filter((r) => {
+    return yearScopedRealisasi.filter((r) => {
       if (r.statusRekon !== filterMode) return false;
       if (bulanFilter !== 'ALL') {
         const key = `${r.tahun}-${String(r.bulanIndex).padStart(2, '0')}`;
@@ -142,7 +157,7 @@ export function RekonsiliasiView({
       }
       return true;
     });
-  }, [realisasi, filterMode, bulanFilter, opdFilter, subFilter, myRole]);
+  }, [yearScopedRealisasi, filterMode, bulanFilter, opdFilter, subFilter, myRole]);
 
   // Group all transactions by (Bulan Tahun + SKPD) automatically
   const groups = useMemo<MonthlyGroup[]>(() => {
@@ -296,6 +311,24 @@ export function RekonsiliasiView({
 
       {/* Filters */}
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center gap-2.5">
+        {tahunOptions.length > 0 && (
+          <select
+            value={tahunFilter}
+            onChange={(e) => {
+              setTahunFilter(e.target.value);
+              setBulanFilter('ALL');
+            }}
+            className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
+          >
+            <option value="ALL">Semua Tahun</option>
+            {tahunOptions.map((y) => (
+              <option key={y} value={String(y)}>
+                Tahun {y}
+              </option>
+            ))}
+          </select>
+        )}
+
         <select
           value={bulanFilter}
           onChange={(e) => setBulanFilter(e.target.value)}

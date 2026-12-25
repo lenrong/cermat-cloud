@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   LayoutDashboard,
@@ -9,11 +9,13 @@ import {
   History,
   Upload,
   Users,
-  FileSpreadsheet,
   LogOut,
   Menu,
   X,
   ChevronDown,
+  RefreshCw,
+  Calendar,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   auth,
@@ -24,6 +26,8 @@ import {
 } from './firebase';
 import {
   ROLE_LABELS,
+  isCermatOnlyRole,
+  isCermatRole,
   type ActiveTab,
   type BaRekon,
   type DpaItem,
@@ -38,7 +42,9 @@ import {
   approveDeleteBaDraft,
   approveReconciliation,
   fetchMe,
+  fetchPublicYears,
   fetchWorkspace,
+  fetchWorkspaceVersion,
   finalizeBaRekon,
   generateBaRekon,
   listBaRekonItems,
@@ -48,10 +54,13 @@ import {
   proposeDeleteBaDraft,
   proposeReconciliation,
   rejectDeleteBaDraft,
+  rejectFinalizeBaRekon,
   rejectReconciliation,
   seedSampleDataset,
+  submitRoleBulkFundingSources,
   submitRoleFundingSource,
   toggleSp2dLock,
+  type WorkspacePayload,
 } from './lib/apiService';
 import { LoginScreen, PendingApprovalScreen } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
@@ -60,8 +69,12 @@ import { RekonsiliasiView } from './components/RekonsiliasiView';
 import { BaRekonView } from './components/BaRekonView';
 import { LaporanView } from './components/LaporanView';
 import { RiwayatView } from './components/RiwayatView';
-import { ImporDataView, KlasikView, PenggunaView } from './components/AdminViews';
+import { ImporDataView, PenggunaView } from './components/AdminViews';
 import { ProfileModal, getInitials, isProfileIncomplete } from './components/ProfileModal';
+import { PortalLanding } from './components/PortalLanding';
+
+const STORAGE_TAHUN_KEY = 'cermat_active_tahun';
+const STORAGE_SHOW_PORTAL_KEY = 'cermat_show_portal';
 
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof LayoutDashboard; roles: UserProfile['role'][] }[] = [
   { id: 'dashboard', label: 'Dasbor Utama', icon: LayoutDashboard, roles: ['admin', 'opd', 'perbend', 'kasda'] },
@@ -72,7 +85,6 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof LayoutDashboard; r
   { id: 'riwayat', label: 'Riwayat Jejak Audit', icon: History, roles: ['admin', 'opd', 'perbend', 'kasda'] },
   { id: 'impor', label: 'Impor Data Anggaran', icon: Upload, roles: ['admin'] },
   { id: 'pengguna', label: 'Manajemen Pengguna & Peran', icon: Users, roles: ['admin'] },
-  { id: 'klasik', label: 'Pemetaan Excel Cepat', icon: FileSpreadsheet, roles: ['admin', 'perbend', 'kasda'] },
 ];
 
 export default function App() {
@@ -82,11 +94,41 @@ export default function App() {
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
 
+  const [selectedTahun, setSelectedTahun] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_TAHUN_KEY) || String(new Date().getFullYear());
+    } catch {
+      return String(new Date().getFullYear());
+    }
+  });
+  const [publicYears, setPublicYears] = useState<number[]>(() => {
+    const cur = new Date().getFullYear();
+    return [cur + 1, cur, cur - 1];
+  });
+  const [showPortal, setShowPortalState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_SHOW_PORTAL_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const setShowPortal = useCallback((val: boolean) => {
+    setShowPortalState(val);
+    try {
+      localStorage.setItem(STORAGE_SHOW_PORTAL_KEY, String(val));
+    } catch {
+      // Ignore storage write error
+    }
+  }, []);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
 
   const [loadingData, setLoadingData] = useState(false);
+  const [syncingData, setSyncingData] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<Date | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [opdList, setOpdList] = useState<OpdItem[]>([]);
   const [allOpdOptions, setAllOpdOptions] = useState<OpdItem[]>([]);
@@ -96,33 +138,140 @@ export default function App() {
   const [realisasi, setRealisasi] = useState<RealisasiItem[]>([]);
   const [baList, setBaList] = useState<BaRekon[]>([]);
   const [riwayat, setRiwayat] = useState<RiwayatLog[]>([]);
+  const [riwayatTotal, setRiwayatTotal] = useState<number>(0);
   const [users, setUsers] = useState<UserProfile[]>([]);
 
-  const loadWorkspace = useCallback(async (p: UserProfile) => {
-    if (p.role === 'pending') return;
-    setLoadingData(true);
-    try {
-      const data = await fetchWorkspace();
+  const workspaceVersionRef = useRef<string>('');
+  const dpaSignatureRef = useRef<string>('');
+  const selectedTahunRef = useRef<string>(selectedTahun);
+  const profileRef = useRef<UserProfile | null>(null);
+
+  useEffect(() => {
+    selectedTahunRef.current = selectedTahun;
+  }, [selectedTahun]);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  const applyWorkspacePayload = useCallback((p: UserProfile, data: WorkspacePayload) => {
+    if (data.opdList !== undefined) {
       setOpdList(data.opdList);
-      if (data.allOpdOptions && data.allOpdOptions.length > 0) {
-        setAllOpdOptions(data.allOpdOptions);
-      } else if (p.role !== 'opd') {
+      if ((!data.allOpdOptions || data.allOpdOptions.length === 0) && p.role !== 'opd') {
         setAllOpdOptions(data.opdList);
       }
-      setMasterSources(data.masterSources);
-      setDpaItems(data.dpaItems);
-      setRealisasi(data.realisasi);
-      setBaList(data.baList);
-      setRiwayat(data.riwayat);
-      if (p.role === 'admin') {
-        setUsers(data.users);
-      }
-    } catch (err) {
-      setLoginError(err instanceof Error ? err.message : 'Gagal memuat data workspace.');
-    } finally {
-      setLoadingData(false);
+    }
+    if (data.allOpdOptions && data.allOpdOptions.length > 0) {
+      setAllOpdOptions(data.allOpdOptions);
+    }
+    if (data.masterSources !== undefined) setMasterSources(data.masterSources);
+    if (data.dpaItems !== undefined) setDpaItems(data.dpaItems);
+    if (data.realisasi !== undefined) setRealisasi(data.realisasi);
+    if (data.baList !== undefined) setBaList(data.baList);
+    if (data.riwayat !== undefined) setRiwayat(data.riwayat);
+    if (typeof data.riwayatTotal === 'number') setRiwayatTotal(data.riwayatTotal);
+    if (p.role === 'admin' && data.users !== undefined) setUsers(data.users);
+  }, []);
+
+  const syncVersionMeta = useCallback(async () => {
+    try {
+      const v = await fetchWorkspaceVersion();
+      workspaceVersionRef.current = v.version;
+      dpaSignatureRef.current = v.dpaSignature;
+      setRiwayatTotal(v.riwayatTotal);
+    } catch {
+      // Ignore version probe errors
     }
   }, []);
+
+  const loadWorkspace = useCallback(
+    async (p: UserProfile, tahunOverride?: string) => {
+      if (p.role === 'pending' || !isCermatRole(p.role)) return;
+      const tahunToLoad = tahunOverride ?? selectedTahunRef.current;
+      setLoadingData(true);
+      try {
+        const [data] = await Promise.all([fetchWorkspace(undefined, tahunToLoad), syncVersionMeta()]);
+        if (selectedTahunRef.current === tahunToLoad) {
+          applyWorkspacePayload(p, data);
+          setLastSyncAt(new Date());
+        }
+      } catch (err) {
+        setLoginError(err instanceof Error ? err.message : 'Gagal memuat data workspace.');
+      } finally {
+        setLoadingData(false);
+      }
+    },
+    [applyWorkspacePayload, syncVersionMeta],
+  );
+
+  const refreshWorkspace = useCallback(
+    async (p: UserProfile, include?: string[], tahunOverride?: string) => {
+      if (p.role === 'pending' || !isCermatRole(p.role)) return;
+      const tahunToLoad = tahunOverride ?? selectedTahunRef.current;
+      setSyncingData(true);
+      try {
+        const [data] = await Promise.all([fetchWorkspace(include, tahunToLoad), syncVersionMeta()]);
+        if (selectedTahunRef.current === tahunToLoad) {
+          applyWorkspacePayload(p, data);
+          setLastSyncAt(new Date());
+        }
+      } catch {
+        // Keep current view intact if background/selective refresh encounters a transient issue
+      } finally {
+        setSyncingData(false);
+      }
+    },
+    [applyWorkspacePayload, syncVersionMeta],
+  );
+
+  const handleChangeTahun = useCallback(
+    (val: string) => {
+      selectedTahunRef.current = val;
+      setSelectedTahun(val);
+      try {
+        localStorage.setItem(STORAGE_TAHUN_KEY, val);
+      } catch {
+        // Ignore storage write error
+      }
+      const p = profileRef.current;
+      if (p && p.role !== 'pending' && isCermatRole(p.role)) {
+        void refreshWorkspace(p, ['dpa', 'realisasi', 'ba'], val);
+      }
+    },
+    [refreshWorkspace],
+  );
+
+  useEffect(() => {
+    let active = true;
+    void fetchPublicYears()
+      .then((res) => {
+        if (!active) return;
+        if (Array.isArray(res.years) && res.years.length > 0) {
+          setPublicYears(res.years);
+        }
+        let saved: string | null = null;
+        try {
+          saved = localStorage.getItem(STORAGE_TAHUN_KEY);
+        } catch {
+          saved = null;
+        }
+        if (!saved && res.latestDataYear) {
+          const nextYear = String(res.latestDataYear);
+          selectedTahunRef.current = nextYear;
+          setSelectedTahun(nextYear);
+          const p = profileRef.current;
+          if (p && p.role !== 'pending' && isCermatRole(p.role)) {
+            void refreshWorkspace(p, ['dpa', 'realisasi', 'ba'], nextYear);
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore public years probe error
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshWorkspace]);
 
   const syncUser = useCallback(
     async (user: User | null) => {
@@ -141,8 +290,11 @@ export default function App() {
       try {
         const p = await fetchMe();
         setProfile(p);
+        if (isCermatOnlyRole(p.role)) {
+          setShowPortal(false);
+        }
         setAuthReady(true);
-        if (p.role !== 'pending') {
+        if (isCermatRole(p.role)) {
           await loadWorkspace(p);
         }
       } catch (err) {
@@ -150,7 +302,7 @@ export default function App() {
         setAuthReady(true);
       }
     },
-    [loadWorkspace],
+    [loadWorkspace, setShowPortal],
   );
 
   useEffect(() => {
@@ -159,6 +311,33 @@ export default function App() {
     });
     return unsub;
   }, [syncUser]);
+
+  // Background lightweight version polling (25s) when tab is visible
+  useEffect(() => {
+    if (!profile || profile.role === 'pending' || !isCermatRole(profile.role) || showPortal) return;
+    const timer = window.setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (loadingData || syncingData) return;
+      try {
+        const v = await fetchWorkspaceVersion();
+        if (workspaceVersionRef.current && v.version !== workspaceVersionRef.current) {
+          const dpaChanged = dpaSignatureRef.current !== '' && v.dpaSignature !== dpaSignatureRef.current;
+          workspaceVersionRef.current = v.version;
+          dpaSignatureRef.current = v.dpaSignature;
+          const slices = dpaChanged
+            ? ['opd', 'sources', 'dpa', 'realisasi', 'ba', 'riwayat']
+            : ['realisasi', 'ba', 'riwayat'];
+          await refreshWorkspace(profile, slices);
+        } else if (!workspaceVersionRef.current) {
+          workspaceVersionRef.current = v.version;
+          dpaSignatureRef.current = v.dpaSignature;
+        }
+      } catch {
+        // Silent retry on next tick
+      }
+    }, 25000);
+    return () => window.clearInterval(timer);
+  }, [profile, loadingData, syncingData, refreshWorkspace, showPortal]);
 
   async function handleLogin() {
     setLoginLoading(true);
@@ -183,6 +362,7 @@ export default function App() {
     setLocalSessionToken(token);
     setFirebaseUser(null);
     setProfile(localProfile);
+    setShowPortal(false);
     setActiveTab('dashboard');
     await loadWorkspace(localProfile);
   }
@@ -199,13 +379,47 @@ export default function App() {
     try {
       const nextProfile = await fetchMe();
       setProfile(nextProfile);
-      const allowedTabs = NAV_ITEMS.filter((n) => n.roles.includes(nextProfile.role)).map((n) => n.id);
-      if (!allowedTabs.includes(activeTab)) {
-        setActiveTab('dashboard');
+      if (isCermatRole(nextProfile.role)) {
+        const allowedTabs = NAV_ITEMS.filter((n) => n.roles.includes(nextProfile.role)).map((n) => n.id);
+        if (!allowedTabs.includes(activeTab)) {
+          setActiveTab('dashboard');
+        }
+        await loadWorkspace(nextProfile);
       }
-      await loadWorkspace(nextProfile);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Gagal mengganti peran simulasi.');
+    }
+  }
+
+  async function handleReturnToPortal() {
+    if (profile?.isSimulating) {
+      setTestRoleOverride('');
+      setTestRoleValue('admin');
+      try {
+        setProfile(await fetchMe());
+      } catch {
+        // Keep navigating back to portal
+      }
+    }
+    setShowPortal(true);
+  }
+
+  async function handleSelectSystem(_sys: 'cermat') {
+    let activeProfile = profile;
+    if (activeProfile?.isSimulating) {
+      setTestRoleOverride('');
+      setTestRoleValue('admin');
+      try {
+        activeProfile = await fetchMe();
+        setProfile(activeProfile);
+      } catch {
+        // Ignore transient profile refresh error
+      }
+    }
+    setShowPortal(false);
+    setActiveTab('dashboard');
+    if (activeProfile && isCermatRole(activeProfile.role)) {
+      await loadWorkspace(activeProfile);
     }
   }
 
@@ -220,6 +434,8 @@ export default function App() {
     } else {
       await signOut(auth);
     }
+    workspaceVersionRef.current = '';
+    dpaSignatureRef.current = '';
     setTestRoleOverride('');
     setTestRoleValue('admin');
     setFirebaseUser(null);
@@ -230,7 +446,10 @@ export default function App() {
     setAllOpdOptions([]);
     setBaList([]);
     setRiwayat([]);
+    setRiwayatTotal(0);
     setUsers([]);
+    setLastSyncAt(null);
+    setShowPortal(true);
   }
 
   async function handleSeedSample() {
@@ -252,34 +471,45 @@ export default function App() {
   ) {
     if (!profile) throw new Error('Belum masuk.');
     const res = await submitRoleFundingSource(rows, sumberDana, level, catatan);
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['realisasi', 'ba', 'riwayat']);
+    return res;
+  }
+
+  async function handleSubmitBulkSources(
+    items: Array<{ ids: string[]; sumberDana: string }>,
+    level: InputLevel,
+    catatan: string,
+  ) {
+    if (!profile) throw new Error('Belum masuk.');
+    const res = await submitRoleBulkFundingSources(items, level, catatan);
+    await refreshWorkspace(profile, ['realisasi', 'ba', 'riwayat']);
     return res;
   }
 
   async function handleToggleLock(rows: RealisasiItem[], lock: boolean, reason: string) {
     if (!profile) throw new Error('Belum masuk.');
     await toggleSp2dLock(rows, lock, reason);
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['realisasi', 'riwayat']);
   }
 
   async function handleProposeRekon(ids: string[], finalSumberDana: string, catatan: string) {
     if (!profile) throw new Error('Belum masuk.');
     const res = await proposeReconciliation(ids, finalSumberDana, catatan);
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['realisasi', 'ba', 'riwayat']);
     return res;
   }
 
   async function handleApproveRekon(ids: string[]) {
     if (!profile) throw new Error('Belum masuk.');
     const res = await approveReconciliation(ids);
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['realisasi', 'ba', 'riwayat']);
     return res;
   }
 
   async function handleRejectRekon(ids: string[], catatan: string) {
     if (!profile) throw new Error('Belum masuk.');
     const res = await rejectReconciliation(ids, catatan);
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['realisasi', 'ba', 'riwayat']);
     return res;
   }
 
@@ -297,34 +527,80 @@ export default function App() {
   }) {
     if (!profile) throw new Error('Belum masuk.');
     const baId = await generateBaRekon({ ...params, penandatanganAdmin: '' });
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['ba', 'riwayat']);
     return baId;
   }
 
-  async function handleFinalizeBa(baId: string) {
+  async function handleFinalizeBa(baId: string): Promise<{ finalized: boolean; persetujuanRoles: string[] }> {
+    if (!profile) return { finalized: false, persetujuanRoles: [] };
+    const res = await finalizeBaRekon(baId);
+    await refreshWorkspace(profile, ['ba', 'riwayat']);
+    return { finalized: res.finalized, persetujuanRoles: res.persetujuanRoles };
+  }
+
+  async function handleRejectFinalizeBa(baId: string, alasan?: string) {
     if (!profile) return;
-    await finalizeBaRekon(baId);
-    await loadWorkspace(profile);
+    await rejectFinalizeBaRekon(baId, alasan);
+    await refreshWorkspace(profile, ['ba', 'riwayat']);
   }
 
   async function handleProposeDeleteBa(baId: string, alasan: string) {
     if (!profile) return;
     await proposeDeleteBaDraft(baId, alasan);
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['ba', 'riwayat']);
   }
 
   async function handleApproveDeleteBa(baId: string) {
     if (!profile) return { deleted: false };
     const res = await approveDeleteBaDraft(baId);
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['ba', 'riwayat']);
     return { deleted: res.deleted };
   }
 
   async function handleRejectDeleteBa(baId: string, alasan?: string) {
     if (!profile) return;
     await rejectDeleteBaDraft(baId, alasan);
-    await loadWorkspace(profile);
+    await refreshWorkspace(profile, ['ba', 'riwayat']);
   }
+
+  const availableYears = useMemo(() => {
+    const cur = new Date().getFullYear();
+    const set = new Set<number>([cur - 1, cur, cur + 1, ...publicYears]);
+    for (const r of realisasi) if (r.tahun) set.add(r.tahun);
+    for (const d of dpaItems) if (d.tahun) set.add(d.tahun);
+    for (const b of baList) if (b.tahun) set.add(b.tahun);
+    if (selectedTahun !== 'ALL') {
+      const num = Number(selectedTahun);
+      if (Number.isFinite(num) && num >= 2000 && num <= 2100) set.add(num);
+    }
+    return Array.from(set).sort((a, b) => b - a);
+  }, [publicYears, realisasi, dpaItems, baList, selectedTahun]);
+
+  const scopedRealisasi = useMemo(
+    () => (selectedTahun === 'ALL' ? realisasi : realisasi.filter((r) => String(r.tahun) === selectedTahun)),
+    [realisasi, selectedTahun],
+  );
+
+  const scopedDpaItems = useMemo(
+    () => (selectedTahun === 'ALL' ? dpaItems : dpaItems.filter((d) => String(d.tahun) === selectedTahun)),
+    [dpaItems, selectedTahun],
+  );
+
+  const scopedBaList = useMemo(
+    () => (selectedTahun === 'ALL' ? baList : baList.filter((b) => String(b.tahun) === selectedTahun)),
+    [baList, selectedTahun],
+  );
+
+  const scopedMasterSources = useMemo(() => {
+    if (selectedTahun === 'ALL') return masterSources;
+    const match = masterSources.filter((m) => String(m.tahun) === selectedTahun);
+    return match.length > 0 ? match : masterSources;
+  }, [masterSources, selectedTahun]);
+
+  const defaultNumericTahun =
+    selectedTahun !== 'ALL' && Number.isFinite(Number(selectedTahun))
+      ? Number(selectedTahun)
+      : new Date().getFullYear();
 
   if (!authReady) {
     return (
@@ -335,12 +611,25 @@ export default function App() {
   }
 
   if (!profile || (!firebaseUser && !profile.isLocalAccount)) {
+    if (showPortal) {
+      return (
+        <PortalLanding
+          onSelectSystem={(sys) => {
+            void handleSelectSystem(sys);
+          }}
+        />
+      );
+    }
     return (
       <LoginScreen
         onLogin={handleLogin}
         onLocalLogin={handleLocalLogin}
         loading={loginLoading}
         error={loginError}
+        selectedTahun={selectedTahun}
+        availableYears={availableYears}
+        onChangeTahun={handleChangeTahun}
+        onBackToPortal={() => setShowPortal(true)}
       />
     );
   }
@@ -357,8 +646,21 @@ export default function App() {
 
   const isRealAdmin = profile.realRole === 'admin' && !profile.isLocalAccount;
 
+  // Logged-in real Admin can return to Portal Utama
+  if (showPortal && isRealAdmin) {
+    return (
+      <PortalLanding
+        currentUser={profile}
+        onLogout={() => void handleLogout()}
+        onSelectSystem={(sys) => {
+          void handleSelectSystem(sys);
+        }}
+      />
+    );
+  }
+
   const visibleNav = NAV_ITEMS.filter((item) => item.roles.includes(profile.role));
-  const perluRekonCount = realisasi.filter((r) => r.statusRekon === 'PERLU_REKON').length;
+  const perluRekonCount = scopedRealisasi.filter((r) => r.statusRekon === 'PERLU_REKON').length;
   const activeNavLabel = visibleNav.find((n) => n.id === activeTab)?.label || 'Dasbor Utama';
 
   return (
@@ -459,7 +761,33 @@ export default function App() {
               <span className="truncate">{activeNavLabel}</span>
             </div>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {isRealAdmin && (
+              <button
+                type="button"
+                onClick={() => void handleReturnToPortal()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-slate-800 hover:bg-slate-900 rounded-lg transition-colors cursor-pointer"
+                title="Kembali ke Portal Utama BPKAD"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Portal Utama</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={syncingData || loadingData}
+              onClick={() => void refreshWorkspace(profile)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              title={
+                lastSyncAt
+                  ? `Terakhir disinkronkan pukul ${lastSyncAt.toLocaleTimeString('id-ID')}`
+                  : 'Segarkan data terbaru dari server'
+              }
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-slate-600 ${syncingData ? 'animate-spin text-blue-600' : ''}`} />
+              <span className="hidden md:inline">{syncingData ? 'Menyegarkan...' : 'Segarkan'}</span>
+            </button>
+
             {isRealAdmin && (
               <label className="hidden sm:flex items-center gap-1.5 text-xs text-slate-500">
                 <span>Simulasi Peran:</span>
@@ -479,6 +807,26 @@ export default function App() {
                 </select>
               </label>
             )}
+
+            <label
+              className="flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-lg px-2.5 py-1.5"
+              title="Pindah Tahun Anggaran aktif"
+            >
+              <Calendar className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+              <select
+                value={selectedTahun}
+                onChange={(e) => handleChangeTahun(e.target.value)}
+                className="text-xs font-semibold text-slate-900 bg-transparent focus:outline-none cursor-pointer"
+              >
+                <option value="ALL">Semua Tahun</option>
+                {availableYears.map((y) => (
+                  <option key={y} value={String(y)}>
+                    TA {y}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             <button
               type="button"
               onClick={() => setProfileModalOpen(true)}
@@ -529,8 +877,8 @@ export default function App() {
           {activeTab === 'dashboard' && (
             <DashboardView
               profile={profile}
-              realisasi={realisasi}
-              dpaItems={dpaItems}
+              realisasi={scopedRealisasi}
+              dpaItems={scopedDpaItems}
               loading={loadingData}
               onNavigate={setActiveTab}
               onSeedSample={handleSeedSample}
@@ -541,10 +889,11 @@ export default function App() {
           {activeTab === 'pengisian' && (
             <PengisianView
               profile={profile}
-              realisasi={realisasi}
+              realisasi={scopedRealisasi}
               opdList={opdList}
-              masterSources={masterSources}
+              masterSources={scopedMasterSources}
               onSubmitSource={handleSubmitSource}
+              onSubmitBulkSources={handleSubmitBulkSources}
               onToggleLock={handleToggleLock}
             />
           )}
@@ -552,8 +901,8 @@ export default function App() {
           {activeTab === 'rekonsiliasi' && (
             <RekonsiliasiView
               profile={profile}
-              realisasi={realisasi}
-              masterSources={masterSources}
+              realisasi={scopedRealisasi}
+              masterSources={scopedMasterSources}
               onPropose={handleProposeRekon}
               onApprove={handleApproveRekon}
               onReject={handleRejectRekon}
@@ -563,36 +912,46 @@ export default function App() {
           {activeTab === 'ba-rekon' && (
             <BaRekonView
               profile={profile}
-              realisasi={realisasi}
+              realisasi={scopedRealisasi}
               opdList={opdList}
-              baList={baList}
+              baList={scopedBaList}
               onGenerateBa={handleGenerateBa}
               onLoadBaItems={(baId) => listBaRekonItems(baId)}
               onFinalizeBa={handleFinalizeBa}
+              onRejectFinalizeBa={handleRejectFinalizeBa}
               onProposeDeleteBa={handleProposeDeleteBa}
               onApproveDeleteBa={handleApproveDeleteBa}
               onRejectDeleteBa={handleRejectDeleteBa}
+              defaultTahun={defaultNumericTahun}
             />
           )}
 
           {activeTab === 'laporan' && (
             <LaporanView
               profile={profile}
-              realisasi={realisasi}
-              dpaItems={dpaItems}
+              realisasi={scopedRealisasi}
+              dpaItems={scopedDpaItems}
               opdList={opdList}
               riwayat={riwayat}
+              riwayatTotal={riwayatTotal}
             />
           )}
 
-          {activeTab === 'riwayat' && <RiwayatView riwayat={riwayat} />}
+          {activeTab === 'riwayat' && (
+            <RiwayatView
+              initialRiwayat={riwayat}
+              initialTotal={riwayatTotal}
+              refreshKey={lastSyncAt?.toISOString()}
+            />
+          )}
 
           {activeTab === 'impor' && profile.role === 'admin' && (
             <ImporDataView
               profile={profile}
               dpaItems={dpaItems}
               realisasi={realisasi}
-              onDataImported={() => loadWorkspace(profile)}
+              defaultTahun={defaultNumericTahun}
+              onDataImported={() => refreshWorkspace(profile, ['opd', 'sources', 'dpa', 'realisasi', 'riwayat'])}
               onSeedSample={handleSeedSample}
               seeding={seeding}
             />
@@ -605,8 +964,6 @@ export default function App() {
               onRefreshUsers={async () => setUsers(await listUsers())}
             />
           )}
-
-          {activeTab === 'klasik' && profile.role !== 'opd' && <KlasikView />}
         </main>
 
         <footer className="no-print border-t border-slate-200 bg-white px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FileCheck2, Printer, Download, Check, AlertCircle, Eye, Trash2 } from 'lucide-react';
 import {
   MONTHS,
@@ -29,10 +29,12 @@ interface BaRekonViewProps {
     catatan: string;
   }) => Promise<string>;
   onLoadBaItems: (baId: string) => Promise<BaRekonItem[]>;
-  onFinalizeBa: (baId: string) => Promise<void>;
+  onFinalizeBa: (baId: string) => Promise<{ finalized: boolean; persetujuanRoles: string[] }>;
+  onRejectFinalizeBa: (baId: string, alasan?: string) => Promise<void>;
   onProposeDeleteBa: (baId: string, alasan: string) => Promise<void>;
   onApproveDeleteBa: (baId: string) => Promise<{ deleted: boolean }>;
   onRejectDeleteBa: (baId: string, alasan?: string) => Promise<void>;
+  defaultTahun?: number;
 }
 
 export function BaRekonView({
@@ -43,14 +45,19 @@ export function BaRekonView({
   onGenerateBa,
   onLoadBaItems,
   onFinalizeBa,
+  onRejectFinalizeBa,
   onProposeDeleteBa,
   onApproveDeleteBa,
   onRejectDeleteBa,
+  defaultTahun,
 }: BaRekonViewProps) {
   const canCreate = profile.role === 'opd' || profile.role === 'perbend' || profile.role === 'kasda';
 
   const [bulan, setBulan] = useState<string>('ALL');
-  const [tahun, setTahun] = useState<number>(new Date().getFullYear());
+  const [tahun, setTahun] = useState<number>(defaultTahun || new Date().getFullYear());
+  useEffect(() => {
+    if (defaultTahun) setTahun(defaultTahun);
+  }, [defaultTahun]);
   const [kodeOpd, setKodeOpd] = useState<string>(profile.role === 'opd' ? profile.kodeOpd : '');
   const [ttdOpd, setTtdOpd] = useState('');
   const [ttdPerbend, setTtdPerbend] = useState('');
@@ -240,10 +247,28 @@ export function BaRekonView({
     setBusyBaId(`fin_${ba.id}`);
     setFeedback(null);
     try {
-      await onFinalizeBa(ba.id);
-      setFeedback({ type: 'ok', text: `Berita Acara Rekonsiliasi ${ba.nomorBa} berhasil disahkan.` });
+      const res = await onFinalizeBa(ba.id);
+      setFeedback({
+        type: 'ok',
+        text: res.finalized
+          ? `Berita Acara Rekonsiliasi ${ba.nomorBa} resmi disahkan berdasarkan persetujuan tiga peran (3/3).`
+          : `Persetujuan pengesahan ${ba.nomorBa} tercatat (${res.persetujuanRoles.length}/3 peran). Menunggu persetujuan peran lainnya.`,
+      });
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengesahkan Berita Acara Rekonsiliasi.' });
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyetujui pengesahan Berita Acara Rekonsiliasi.' });
+    } finally {
+      setBusyBaId(null);
+    }
+  }
+
+  async function handleRejectFinalize(ba: BaRekon) {
+    setBusyBaId(`rfin_${ba.id}`);
+    setFeedback(null);
+    try {
+      await onRejectFinalizeBa(ba.id);
+      setFeedback({ type: 'ok', text: `Usulan pengesahan draf ${ba.nomorBa} dibatalkan.` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal membatalkan usulan pengesahan Berita Acara.' });
     } finally {
       setBusyBaId(null);
     }
@@ -517,6 +542,11 @@ export function BaRekonView({
               const approvals = Array.isArray(ba.hapusPersetujuanRoles) ? ba.hapusPersetujuanRoles : [];
               const hasProposal = ba.statusBa === 'DRAFT' && !!ba.hapusDiusulkanOlehRole;
               const roleApproved = canCreate && approvals.includes(profile.role);
+
+              const sahApprovals = Array.isArray(ba.sahPersetujuanRoles) ? ba.sahPersetujuanRoles : [];
+              const hasSahProposal = ba.statusBa === 'DRAFT' && sahApprovals.length > 0;
+              const roleSahApproved = canCreate && sahApprovals.includes(profile.role);
+
               const isProposingThis = deleteTargetBaId === ba.id;
               const statusLabel = ba.statusBa === 'FINAL' ? 'Disahkan (Final)' : ba.statusBa === 'DIHAPUS' ? 'Dihapus' : 'Draf';
 
@@ -538,6 +568,14 @@ export function BaRekonView({
                         >
                           {statusLabel}
                         </span>
+                        {hasSahProposal && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-xs font-medium text-emerald-700 tabular-nums">
+                              Pengesahan ({sahApprovals.length}/3 menyetujui)
+                            </span>
+                          </>
+                        )}
                         {hasProposal && (
                           <>
                             <span className="text-slate-300">·</span>
@@ -577,14 +615,25 @@ export function BaRekonView({
 
                       {canCreate && ba.statusBa === 'DRAFT' && (
                         <>
-                          <button
-                            type="button"
-                            disabled={busyBaId === `fin_${ba.id}`}
-                            onClick={() => void handleFinalize(ba)}
-                            className="px-3 py-1.5 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
-                          >
-                            {busyBaId === `fin_${ba.id}` ? 'Mengesahkan...' : 'Sahkan Berita Acara'}
-                          </button>
+                          {!roleSahApproved ? (
+                            <button
+                              type="button"
+                              disabled={busyBaId === `fin_${ba.id}` || hasProposal}
+                              onClick={() => void handleFinalize(ba)}
+                              title={hasProposal ? 'Batalkan usulan penghapusan terlebih dahulu sebelum mengesahkan' : undefined}
+                              className="px-3 py-1.5 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
+                            >
+                              {busyBaId === `fin_${ba.id}`
+                                ? 'Memproses...'
+                                : hasSahProposal
+                                  ? `Setujui Pengesahan (${sahApprovals.length}/3)`
+                                  : 'Ajukan / Setujui Pengesahan'}
+                            </button>
+                          ) : (
+                            <span className="px-2.5 py-1.5 text-xs font-medium bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg whitespace-nowrap tabular-nums">
+                              Menunggu Peran Lain ({sahApprovals.length}/3)
+                            </span>
+                          )}
 
                           {!hasProposal && (
                             <button
@@ -603,6 +652,44 @@ export function BaRekonView({
                       )}
                     </div>
                   </div>
+
+                  {/* Active 3-Role Finalization Consensus Bar */}
+                  {hasSahProposal && (
+                    <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="space-y-1">
+                        <div className="font-semibold text-emerald-900">
+                          Pengesahan Berita Acara Rekonsiliasi ({sahApprovals.length}/3 menyetujui)
+                          {ba.sahDiusulkanOlehName ? ` · Diprakarsai oleh ${ba.sahDiusulkanOlehName}` : ''}
+                        </div>
+                        <div className="text-[11px] text-emerald-800 tabular-nums">
+                          Persetujuan: Perangkat Daerah ({sahApprovals.includes('opd') ? 'Setuju' : 'Menunggu'}) · Perbendaharaan ({sahApprovals.includes('perbend') ? 'Setuju' : 'Menunggu'}) · Kas Daerah ({sahApprovals.includes('kasda') ? 'Setuju' : 'Menunggu'})
+                        </div>
+                      </div>
+
+                      {canCreate && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {!roleSahApproved && !hasProposal && (
+                            <button
+                              type="button"
+                              disabled={busyBaId === `fin_${ba.id}`}
+                              onClick={() => void handleFinalize(ba)}
+                              className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-md cursor-pointer whitespace-nowrap"
+                            >
+                              {busyBaId === `fin_${ba.id}` ? 'Memproses...' : `Setujui Pengesahan (${sahApprovals.length}/3)`}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyBaId === `rfin_${ba.id}`}
+                            onClick={() => void handleRejectFinalize(ba)}
+                            className="px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 rounded-md cursor-pointer whitespace-nowrap"
+                          >
+                            {busyBaId === `rfin_${ba.id}` ? 'Membatalkan...' : 'Batalkan Pengesahan'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Inline Delete Proposal Form */}
                   {isProposingThis && canCreate && ba.statusBa === 'DRAFT' && !hasProposal && (
@@ -796,7 +883,7 @@ export function BaRekonView({
                   <thead className="bg-slate-100 text-slate-900">
                     <tr>
                       <th className="border border-slate-400 px-2 py-2 text-center w-8">No.</th>
-                      <th className="border border-slate-400 px-2 py-2 text-left min-w-[145px]">Nomor &amp; Tanggal SP2D</th>
+                      <th className="border border-slate-400 px-2 py-2 text-left min-w-[165px]">Nomor &amp; Tanggal SP2D / SPM</th>
                       <th className="border border-slate-400 px-2 py-2 text-left min-w-[210px]">Sub Kegiatan &amp; Rekening</th>
                       <th className="border border-slate-400 px-2 py-2 text-left min-w-[180px]">Keterangan Dokumen</th>
                       <th className="border border-slate-400 px-2 py-2 text-right whitespace-nowrap">Nilai Realisasi</th>
@@ -811,14 +898,20 @@ export function BaRekonView({
                     {previewItems.map((it, idx) => (
                       <tr key={it.id} className="align-top">
                         <td className="border border-slate-300 px-2 py-1.5 text-center tabular-nums">{idx + 1}</td>
-                        <td className="border border-slate-300 px-2 py-1.5">
+                        <td className="border border-slate-300 px-2 py-1.5 space-y-0.5">
                           <div className="font-mono font-medium text-slate-900 break-all">{it.noSp2d}</div>
-                          <div className="text-[10px] text-slate-600 mt-0.5">
+                          <div className="text-[10px] text-slate-600">
                             Tanggal SP2D: {it.tanggalSp2d ? formatDateIndo(it.tanggalSp2d) : '-'}
                           </div>
                           {it.tanggalTransfer && it.tanggalTransfer !== it.tanggalSp2d && (
                             <div className="text-[10px] text-slate-500">
                               Tanggal Transfer: {formatDateIndo(it.tanggalTransfer)}
+                            </div>
+                          )}
+                          {(it.noSpm || it.tanggalSpm) && (
+                            <div className="text-[10px] text-slate-600 pt-0.5 border-t border-slate-200/70">
+                              <span className="font-mono">SPM: {it.noSpm || '-'}</span>
+                              {it.tanggalSpm ? ` (${formatDateIndo(it.tanggalSpm)})` : ''}
                             </div>
                           )}
                         </td>

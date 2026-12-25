@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Upload, Check, AlertCircle, Database, FileSpreadsheet, Save, Trash2, KeyRound, Copy, UserPlus } from 'lucide-react';
 import {
-  MONTHS,
   ROLE_LABELS,
   type DpaItem,
   type LocalAccountSummary,
@@ -10,7 +9,7 @@ import {
   type UserProfile,
   type UserRole,
 } from '../types';
-import { parseDpaExcel, parseRealisasiExcel, processClassicCombined } from '../lib/excelEngine';
+import { parseDpaExcel, parseRealisasiExcel } from '../lib/excelEngine';
 import {
   clearAllImportedData,
   deleteLocalAccount,
@@ -23,13 +22,16 @@ import {
   updateLocalAccount,
   updateUserRole,
   upsertLocalAccount,
+  type DpaImportMode,
 } from '../lib/apiService';
+import { RegisterSp2dCard } from './RegisterSp2dCard';
 
 /* ================= IMPOR DATA (ADMIN ONLY) ================= */
 interface ImporDataViewProps {
   profile: UserProfile;
   dpaItems: DpaItem[];
   realisasi: RealisasiItem[];
+  defaultTahun?: number;
   onDataImported: () => Promise<void>;
   onSeedSample: () => Promise<void>;
   seeding: boolean;
@@ -39,11 +41,17 @@ export function ImporDataView({
   profile,
   dpaItems,
   realisasi,
+  defaultTahun,
   onDataImported,
   onSeedSample,
   seeding,
 }: ImporDataViewProps) {
-  const [tahun, setTahun] = useState<number>(new Date().getFullYear());
+  const [tahun, setTahun] = useState<number>(defaultTahun || new Date().getFullYear());
+  useEffect(() => {
+    if (defaultTahun) setTahun(defaultTahun);
+  }, [defaultTahun]);
+  const [dpaMode, setDpaMode] = useState<DpaImportMode>('PARTIAL');
+  const [syncOpenRealisasi, setSyncOpenRealisasi] = useState<boolean>(true);
   const [dpaStatus, setDpaStatus] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [rlStatus, setRlStatus] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [cleanupStatus, setCleanupStatus] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
@@ -52,6 +60,14 @@ export function ImporDataView({
   const [busyDeleteKey, setBusyDeleteKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [skipExisting, setSkipExisting] = useState(true);
+
+  const existingDpaForYear = useMemo(() => {
+    const rows = dpaItems.filter((d) => d.tahun === tahun);
+    return {
+      count: rows.length,
+      pagu: rows.reduce((s, d) => s + (Number(d.pagu) || 0), 0),
+    };
+  }, [dpaItems, tahun]);
 
   const sampleRlCount = useMemo(
     () => realisasi.filter((r) => r.id.startsWith('rl_sample_')).length,
@@ -63,7 +79,10 @@ export function ImporDataView({
   );
 
   const monthGroups = useMemo(() => {
-    const map = new Map<string, { label: string; tahun: number; bulanIndex: number; ids: string[]; sampleCount: number }>();
+    const map = new Map<
+      string,
+      { label: string; tahun: number; bulanIndex: number; ids: string[]; sampleCount: number; inBaCount: number }
+    >();
     for (const r of realisasi) {
       const key = `${r.tahun}-${String(r.bulanIndex).padStart(2, '0')}`;
       const cur = map.get(key) || {
@@ -72,9 +91,11 @@ export function ImporDataView({
         bulanIndex: r.bulanIndex,
         ids: [],
         sampleCount: 0,
+        inBaCount: 0,
       };
       cur.ids.push(r.id);
       if (r.id.startsWith('rl_sample_')) cur.sampleCount++;
+      if (r.baRekonId) cur.inBaCount++;
       map.set(key, cur);
     }
     return Array.from(map.entries())
@@ -100,12 +121,25 @@ export function ImporDataView({
         parsed.rows,
         parsed.opds,
         parsed.sources,
+        { mode: dpaMode, tahun, syncOpenRealisasi },
         (text) => setDpaStatus({ type: 'info', text }),
       );
       await onDataImported();
+      const fmtRp = (n: number) => `Rp ${Math.round(n).toLocaleString('id-ID')}`;
+      const delta = res.paguAfter - res.paguBefore;
+      const deltaText =
+        delta === 0
+          ? 'Total Pagu tetap'
+          : `Selisih Pagu ${delta > 0 ? '+' : '-'}${fmtRp(Math.abs(delta))}`;
+      const deletedPart =
+        res.dpaDeleted > 0 ? `, ${res.dpaDeleted.toLocaleString('id-ID')} baris lama dihapus/digeser` : '';
+      const syncPart =
+        res.refreshedRealisasiCount > 0
+          ? ` · ${res.refreshedRealisasiCount.toLocaleString('id-ID')} transaksi belum final disegarkan pembanding DPA-nya (Final/Terkunci/BA tetap utuh)`
+          : '';
       setDpaStatus({
         type: 'ok',
-        text: `Berhasil mengimpor Data DPA: ${res.dpaNew.toLocaleString('id-ID')} baris baru, ${res.dpaUpdated.toLocaleString('id-ID')} baris diperbarui (${res.opdCount} Perangkat Daerah, ${res.sourceCount} Master Sumber Dana).`,
+        text: `Selesai mengimpor DPA TA ${tahun}: ${res.dpaNew.toLocaleString('id-ID')} baris baru, ${res.dpaUpdated.toLocaleString('id-ID')} baris diperbarui${deletedPart}. ${deltaText} (Total lingkup: ${fmtRp(res.paguAfter)})${syncPart}.`,
       });
     } catch (err) {
       setDpaStatus({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengimpor Data DPA.' });
@@ -230,7 +264,7 @@ export function ImporDataView({
           <div>
             <h2 className="text-base font-semibold text-slate-900">1. Impor Rekapitulasi Sumber Dana / DPA (Pembanding)</h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              Mengisi daftar Perangkat Daerah, referensi DPA per sub kegiatan dan rekening, serta daftar pilihan sumber dana resmi.
+              Mengisi daftar Perangkat Daerah, referensi DPA per sub kegiatan dan rekening, serta daftar pilihan sumber dana resmi. Aman untuk pergeseran anggaran karena realisasi yang sudah Final, Terkunci, atau masuk Berita Acara tetap utuh.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -243,6 +277,80 @@ export function ImporDataView({
             />
           </div>
         </div>
+
+        {existingDpaForYear.count > 0 && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Saat ini tersimpan untuk <strong>Tahun Anggaran {tahun}</strong>:{' '}
+              <strong className="tabular-nums">{existingDpaForYear.count.toLocaleString('id-ID')} rincian DPA</strong>{' '}
+              (Total Pagu:{' '}
+              <strong className="font-mono tabular-nums">
+                Rp {Math.round(existingDpaForYear.pagu).toLocaleString('id-ID')}
+              </strong>
+              ).
+            </span>
+            <span className="text-slate-500">Pilih mode pergeseran di bawah jika mengunggah DPA Perubahan/Pergeseran.</span>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-slate-700">Sifat Impor / Perubahan DPA:</div>
+          <div className="grid md:grid-cols-3 gap-2.5">
+            {(
+              [
+                {
+                  id: 'PARTIAL',
+                  title: 'Tambah / Perbarui Sebagian (Parsial)',
+                  desc: 'Hanya menambah rincian baru dan memperbarui pagu baris yang sama. Rincian DPA lain tetap dipertahankan.',
+                },
+                {
+                  id: 'SYNC_OPD',
+                  title: 'Pergeseran per SKPD dalam Berkas',
+                  desc: 'Menyelaraskan penuh rincian DPA khusus bagi Perangkat Daerah dalam berkas; baris lama yang digeser di SKPD tersebut dihapus agar pagu tidak ganda.',
+                },
+                {
+                  id: 'SYNC_YEAR',
+                  title: 'Pergeseran / Perubahan Penuh 1 Tahun',
+                  desc: 'Menyelaraskan 100% seluruh rincian DPA pada tahun terpilih sesuai berkas terbaru; baris lama yang hilang/bergeser dihapus.',
+                },
+              ] as const
+            ).map((opt) => {
+              const active = dpaMode === opt.id;
+              return (
+                <label
+                  key={opt.id}
+                  className={`flex items-start gap-2.5 p-3 rounded-lg border text-xs cursor-pointer transition-colors ${
+                    active ? 'bg-blue-50/70 border-blue-600 text-slate-900' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="dpaMode"
+                    checked={active}
+                    onChange={() => setDpaMode(opt.id)}
+                    className="mt-0.5 accent-blue-700"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900">{opt.title}</div>
+                    <div className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">{opt.desc}</div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={syncOpenRealisasi}
+            onChange={(e) => setSyncOpenRealisasi(e.target.checked)}
+            className="mt-0.5 rounded border-slate-300"
+          />
+          <span>
+            <b>Segarkan pembanding DPA pada transaksi realisasi yang belum final</b> (transaksi yang sudah <b>Final</b>, <b>Terkunci</b>, atau masuk <b>Berita Acara Rekonsiliasi</b> tidak akan disentuh).
+          </span>
+        </label>
 
         <label className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium rounded-lg cursor-pointer transition-colors">
           <Upload className="w-4 h-4" />
@@ -261,7 +369,7 @@ export function ImporDataView({
 
         {dpaStatus && (
           <div
-            className={`flex items-center gap-2 text-xs px-3 py-2.5 rounded-lg border ${
+            className={`flex items-start gap-2 text-xs px-3 py-2.5 rounded-lg border leading-relaxed ${
               dpaStatus.type === 'ok'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 : dpaStatus.type === 'err'
@@ -269,7 +377,7 @@ export function ImporDataView({
                   : 'bg-slate-50 border-slate-200 text-slate-700'
             }`}
           >
-            {dpaStatus.type === 'ok' ? <Check className="w-4 h-4 shrink-0" /> : dpaStatus.type === 'err' ? <AlertCircle className="w-4 h-4 shrink-0" /> : null}
+            {dpaStatus.type === 'ok' ? <Check className="w-4 h-4 shrink-0 mt-0.5" /> : dpaStatus.type === 'err' ? <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" /> : null}
             <span>{dpaStatus.text}</span>
           </div>
         )}
@@ -327,7 +435,14 @@ export function ImporDataView({
         )}
       </div>
 
-      {/* Step 3: Stored Realisasi Overview & Cleanup */}
+      {/* Step 3: Register SP2D Pencairan (SIPD) */}
+      <RegisterSp2dCard
+        tahun={tahun}
+        isRealAdmin={profile.realRole === 'admin' && !profile.isLocalAccount}
+        onChanged={onDataImported}
+      />
+
+      {/* Step 4: Stored Realisasi Overview & Cleanup */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -420,7 +535,7 @@ export function ImporDataView({
           <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
             {monthGroups.map((g) => (
               <div key={g.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-slate-50">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <span className="font-semibold text-slate-900">{g.label}</span>
                   <span className="text-slate-600 tabular-nums">{g.ids.length.toLocaleString('id-ID')} baris</span>
                   {g.sampleCount > 0 && (
@@ -428,8 +543,20 @@ export function ImporDataView({
                       (termasuk {g.sampleCount} data contoh)
                     </span>
                   )}
+                  {g.inBaCount > 0 && (
+                    <span className="text-blue-700 font-medium tabular-nums">
+                      · {g.inBaCount.toLocaleString('id-ID')} baris terlindungi di Berita Acara
+                    </span>
+                  )}
                 </div>
-                {confirmDeleteKey === g.key ? (
+                {g.inBaCount > 0 ? (
+                  <span
+                    className="text-[11px] font-medium text-slate-400"
+                    title="Hapus draf Berita Acara Rekonsiliasi terkait terlebih dahulu melalui kesepakatan 3 peran"
+                  >
+                    Terkunci di Berita Acara
+                  </span>
+                ) : confirmDeleteKey === g.key ? (
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -500,7 +627,7 @@ export function PenggunaView({ users, opdList, onRefreshUsers }: PenggunaViewPro
   async function refreshLocal() {
     setLoadingLocal(true);
     try {
-      setLocalAccounts(await listLocalAccounts());
+      setLocalAccounts(await listLocalAccounts('cermat'));
     } catch (err) {
       setLocalMsg({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memuat akun sementara.' });
     } finally {
@@ -542,7 +669,7 @@ export function PenggunaView({ users, opdList, onRefreshUsers }: PenggunaViewPro
     setLocalMsg(null);
     try {
       const res = await generateAllLocalAccounts(bulkPassword);
-      setLocalAccounts(res.accounts);
+      setLocalAccounts(res.accounts.filter((a) => a.role === 'opd' || a.role === 'perbend' || a.role === 'kasda'));
       setBulkPassword('');
       setLocalMsg({
         type: 'ok',
@@ -1003,109 +1130,6 @@ export function PenggunaView({ users, opdList, onRefreshUsers }: PenggunaViewPro
             </table>
           </div>
         </div>
-      </div>
-    </div>
-  );
-}
-
-/* ================= MODE KLASIK: PROSES EXCEL 1 SHEET AB/AC ================= */
-export function KlasikView() {
-  const [dpaFile, setDpaFile] = useState<File | null>(null);
-  const [monthFiles, setMonthFiles] = useState<(File | null)[]>(() => new Array(12).fill(null));
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-
-  async function handleRun() {
-    if (!dpaFile) return;
-    setBusy(true);
-    setStatus(null);
-    try {
-      const res = await processClassicCombined(dpaFile, monthFiles);
-      const warn = res.warnings.length ? ` Catatan: ${res.warnings.join('; ')}.` : '';
-      setStatus({
-        type: 'ok',
-        text: `Selesai. ${res.monthsCount} bulan digabung ke satu lembar kerja "Laporan Tahunan" (Kolom AB Sumber Dana, Kolom AC Bulan). Cocok: ${res.totalMatched}, tidak ditemukan: ${res.totalUnmatched}.${warn}`,
-      });
-    } catch (err) {
-      setStatus({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memproses berkas Excel.' });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const hasAnyMonth = monthFiles.some(Boolean);
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <p className="text-xs font-medium text-slate-500">Utilitas cepat bawaan (tanpa menyimpan ke basis data)</p>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">Pemetaan Excel Cepat (Satu Lembar Kolom AB / AC)</h1>
-      </div>
-
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900">1. Rekapitulasi Sumber Dana (.xlsx)</h2>
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="inline-flex items-center gap-2 px-4 py-2 border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-sm font-medium rounded-lg cursor-pointer">
-            <Upload className="w-4 h-4" />
-            Pilih Berkas Rekapitulasi Sumber Dana
-            <input
-              type="file"
-              accept=".xlsx"
-              hidden
-              onChange={(e) => setDpaFile(e.target.files?.[0] || null)}
-            />
-          </label>
-          <span className="text-xs text-slate-600">{dpaFile ? dpaFile.name : 'Belum ada berkas'}</span>
-        </div>
-      </div>
-
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900">2. Laporan Realisasi per Bulan (.xlsx)</h2>
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {MONTHS.map((m, i) => (
-            <div key={m} className="border border-slate-200 rounded-lg p-3 bg-slate-50/70 space-y-2">
-              <div className="text-xs font-semibold text-slate-900">{m}</div>
-              <label className="inline-block px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-50 rounded-md cursor-pointer">
-                Pilih Berkas
-                <input
-                  type="file"
-                  accept=".xlsx"
-                  hidden
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] || null;
-                    setMonthFiles((prev) => {
-                      const next = [...prev];
-                      next[i] = f;
-                      return next;
-                    });
-                  }}
-                />
-              </label>
-              <div className="text-[11px] text-slate-500 truncate">{monthFiles[i]?.name || 'Belum ada berkas'}</div>
-            </div>
-          ))}
-        </div>
-
-        <button
-          type="button"
-          disabled={!dpaFile || !hasAnyMonth || busy}
-          onClick={handleRun}
-          className="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg cursor-pointer"
-        >
-          {busy ? 'Memproses...' : 'Proses dan Unduh Gabungan (Satu Lembar)'}
-        </button>
-
-        {status && (
-          <div
-            className={`text-xs px-3 py-2.5 rounded-lg border ${
-              status.type === 'ok'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-red-50 border-red-200 text-red-700'
-            }`}
-          >
-            {status.text}
-          </div>
-        )}
       </div>
     </div>
   );

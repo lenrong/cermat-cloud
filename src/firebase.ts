@@ -11,7 +11,9 @@ export const BOOTSTRAPPED_ADMIN_EMAIL = 'hendra.keumamuju@gmail.com';
 
 // Held strictly in JS memory (never persisted to localStorage / sessionStorage)
 let localSessionToken: string | null = null;
-let testRoleHeader: { role: '' | 'perbend' | 'kasda' | 'opd'; kodeOpd: string } = {
+type TestRoleOverride = '' | 'perbend' | 'kasda' | 'opd';
+
+let testRoleHeader: { role: TestRoleOverride; kodeOpd: string } = {
   role: '',
   kodeOpd: '',
 };
@@ -24,11 +26,11 @@ export function getLocalSessionToken(): string | null {
   return localSessionToken;
 }
 
-export function setTestRoleOverride(role: '' | 'perbend' | 'kasda' | 'opd', kodeOpd = ''): void {
+export function setTestRoleOverride(role: TestRoleOverride, kodeOpd = ''): void {
   testRoleHeader = { role, kodeOpd };
 }
 
-export function getTestRoleOverride(): { role: '' | 'perbend' | 'kasda' | 'opd'; kodeOpd: string } {
+export function getTestRoleOverride(): { role: TestRoleOverride; kodeOpd: string } {
   return testRoleHeader;
 }
 

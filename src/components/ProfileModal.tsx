@@ -13,7 +13,7 @@ interface ProfileModalProps {
 
 export function getInitials(name: string): string {
   const clean = (name || '')
-    .replace(/^\[Uji [^\]]+\]\s*/i, '')
+    .replace(/^\[(?:Uji|Simulasi) [^\]]+\]\s*/i, '')
     .replace(/\(Sementara\)/gi, '')
     .trim();
   const parts = clean.split(/\s+/).filter(Boolean);
@@ -38,7 +38,7 @@ export function ProfileModal({ open, profile, onClose, onSaved, onLogout }: Prof
 
   useEffect(() => {
     if (!open) return;
-    const cleanName = profile.displayName.replace(/^\[Uji [^\]]+\]\s*/i, '').trim();
+    const cleanName = profile.displayName.replace(/^\[(?:Uji|Simulasi) [^\]]+\]\s*/i, '').trim();
     setDisplayName(cleanName);
     setNip(profile.nip || '');
     setJabatan(profile.jabatan || '');

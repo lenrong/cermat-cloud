@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Download, Check, AlertCircle } from 'lucide-react';
 import { MONTHS, type DpaItem, type OpdItem, type RealisasiItem, type RiwayatLog, type UserProfile } from '../types';
+import { fetchAllRiwayatForExport } from '../lib/apiService';
 import {
   exportAuditTrail,
   exportLaporanGabungan4Versi,
@@ -16,30 +17,46 @@ interface LaporanViewProps {
   dpaItems: DpaItem[];
   opdList: OpdItem[];
   riwayat: RiwayatLog[];
+  riwayatTotal?: number;
 }
 
-export function LaporanView({ profile, realisasi, dpaItems, opdList, riwayat }: LaporanViewProps) {
+export function LaporanView({ profile, realisasi, dpaItems, opdList, riwayat, riwayatTotal }: LaporanViewProps) {
+  const [tahun, setTahun] = useState<string>('ALL');
   const [bulan, setBulan] = useState<string>('ALL');
   const [kodeOpd, setKodeOpd] = useState<string>('ALL');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const tahunOptions = useMemo(() => {
+    const set = new Set<number>();
+    for (const r of realisasi) if (r.tahun) set.add(r.tahun);
+    for (const d of dpaItems) if (d.tahun) set.add(d.tahun);
+    return Array.from(set).sort((a, b) => b - a);
+  }, [realisasi, dpaItems]);
+
   const filtered = useMemo(() => {
     return realisasi.filter((r) => {
+      if (tahun !== 'ALL' && String(r.tahun) !== tahun) return false;
       if (bulan !== 'ALL' && r.bulan !== bulan) return false;
       if (kodeOpd !== 'ALL' && r.kodeOpd !== kodeOpd) return false;
       return true;
     });
-  }, [realisasi, bulan, kodeOpd]);
+  }, [realisasi, tahun, bulan, kodeOpd]);
 
   const filteredDpa = useMemo(() => {
-    return dpaItems.filter((d) => (kodeOpd === 'ALL' ? true : d.kodeOpd === kodeOpd));
-  }, [dpaItems, kodeOpd]);
+    return dpaItems.filter((d) => {
+      if (tahun !== 'ALL' && String(d.tahun) !== tahun) return false;
+      if (kodeOpd !== 'ALL' && d.kodeOpd !== kodeOpd) return false;
+      return true;
+    });
+  }, [dpaItems, tahun, kodeOpd]);
 
   const selisihRows = useMemo(
     () => filtered.filter((r) => r.statusRekon === 'PERLU_REKON'),
     [filtered],
   );
+
+  const effectiveRiwayatTotal = riwayatTotal ?? riwayat.length;
 
   async function runExport(id: string, fn: () => Promise<void>, label: string) {
     setBusyId(id);
@@ -82,7 +99,7 @@ export function LaporanView({ profile, realisasi, dpaItems, opdList, riwayat }: 
     {
       id: 'sumberdana_vers',
       title: 'Rekapitulasi Sumber Dana (Seluruh Versi)',
-      desc: 'Ringkasan nilai realisasi per sumber dana untuk Pagu DPA, versi Perangkat Daerah, Perbendaharaan, Kas Daerah, dan Keputusan Final.',
+      desc: 'Ringkasan nilai realisasi per sumber dana untuk Pagu DPA, versi Perangkat Daerah, Perbendaharaan, Kas Daerah, Keputusan Final, Sisa Pagu, dan Serapan.',
       meta: `${filtered.length} baris transaksi`,
       action: () => exportRekapSumberDanaSemuaVersi(filtered, filteredDpa, 'Rekapitulasi_Sumber_Dana_Semua_Versi'),
       disabled: filtered.length === 0 && filteredDpa.length === 0,
@@ -106,10 +123,13 @@ export function LaporanView({ profile, realisasi, dpaItems, opdList, riwayat }: 
     {
       id: 'audit',
       title: 'Riwayat Jejak Audit dan Perubahan Data',
-      desc: 'Seluruh catatan pengisian oleh masing-masing peran, penguncian SP2D, keputusan rekonsiliasi, penyusunan Berita Acara Rekonsiliasi, dan impor data.',
-      meta: `${riwayat.length} entri`,
-      action: () => exportAuditTrail(riwayat),
-      disabled: riwayat.length === 0,
+      desc: 'Seluruh catatan pengisian oleh masing-masing peran, penguncian SP2D, keputusan rekonsiliasi, penyusunan Berita Acara Rekonsiliasi, dan impor data (lengkap tanpa batas baris).',
+      meta: `${effectiveRiwayatTotal.toLocaleString('id-ID')} entri`,
+      action: async () => {
+        const allLogs = await fetchAllRiwayatForExport();
+        await exportAuditTrail(allLogs);
+      },
+      disabled: effectiveRiwayatTotal === 0,
     },
   ];
 
@@ -122,6 +142,21 @@ export function LaporanView({ profile, realisasi, dpaItems, opdList, riwayat }: 
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {tahunOptions.length > 0 && (
+            <select
+              value={tahun}
+              onChange={(e) => setTahun(e.target.value)}
+              className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            >
+              <option value="ALL">Semua Tahun</option>
+              {tahunOptions.map((y) => (
+                <option key={y} value={String(y)}>
+                  Tahun {y}
+                </option>
+              ))}
+            </select>
+          )}
+
           <select
             value={bulan}
             onChange={(e) => setBulan(e.target.value)}

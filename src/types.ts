@@ -45,6 +45,17 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   kasda: 'Kas Daerah',
 };
 
+export type CermatRole = 'admin' | 'opd' | 'perbend' | 'kasda';
+export type LocalAccountRole = 'opd' | 'perbend' | 'kasda';
+
+export function isCermatRole(role: string): boolean {
+  return role === 'admin' || role === 'opd' || role === 'perbend' || role === 'kasda';
+}
+
+export function isCermatOnlyRole(role: string): boolean {
+  return role === 'opd' || role === 'perbend' || role === 'kasda';
+}
+
 export const STATUS_LABELS: Record<RekonStatus, string> = {
   MENUNGGU: 'Menunggu Pengisian',
   FINAL_OTOMATIS: 'Final Otomatis',
@@ -89,7 +100,7 @@ export interface LocalAccountSummary {
   id: string;
   username: string;
   displayName: string;
-  role: 'opd' | 'perbend' | 'kasda';
+  role: LocalAccountRole;
   kodeOpd: string;
   namaOpd: string;
   isActive: boolean;
@@ -169,6 +180,58 @@ export interface RealisasiItem {
   updatedAt?: TimestampValue;
 }
 
+export type RegisterMatchStatus = 'KLOP' | 'SELISIH' | 'BELUM_ADA_REALISASI';
+
+export interface RegisterSp2dItem {
+  id: string;
+  noSp2d: string;
+  tanggalPembuatan: string;
+  tanggalPencairan: string;
+  bulan: string;
+  bulanIndex: number;
+  tahun: number;
+  kodeOpd: string;
+  unitSkpd: string;
+  namaPenerima: string;
+  keterangan: string;
+  jenisSp2d: string;
+  bruto: number;
+  realisasiCount: number;
+  realisasiTotal: number;
+  selisih: number;
+  matchStatus: RegisterMatchStatus;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
+}
+
+export interface RegisterSp2dSummary {
+  totalSp2d: number;
+  totalBruto: number;
+  totalRealisasiMatched: number;
+  klopCount: number;
+  selisihCount: number;
+  belumRealisasiCount: number;
+  byJenis: Array<{
+    jenis: string;
+    totalSp2d: number;
+    totalBruto: number;
+    klopCount: number;
+    selisihCount: number;
+    belumRealisasiCount: number;
+  }>;
+}
+
+export interface UnmatchedRealisasiSp2d {
+  noSp2d: string;
+  kodeOpd: string;
+  namaOpd: string;
+  tanggalSp2d: string;
+  bulan: string;
+  jenisSp2d: string;
+  barisCount: number;
+  totalNilai: number;
+}
+
 export interface Sp2dLock {
   id: string;
   noSp2d: string;
@@ -215,6 +278,9 @@ export interface BaRekon {
   signers?: BaSigners | null;
   catatan: string;
   createdBy: string;
+  sahDiusulkanOlehRole?: string;
+  sahDiusulkanOlehName?: string;
+  sahPersetujuanRoles?: string[];
   hapusDiusulkanOlehRole?: string;
   hapusDiusulkanOlehName?: string;
   hapusAlasan?: string;
@@ -231,6 +297,8 @@ export interface BaRekonItem {
   noSp2d: string;
   tanggalSp2d?: string;
   tanggalTransfer?: string;
+  noSpm?: string;
+  tanggalSpm?: string;
   bulan: string;
   kodeOpd: string;
   namaOpd: string;
@@ -274,8 +342,7 @@ export type ActiveTab =
   | 'laporan'
   | 'riwayat'
   | 'impor'
-  | 'pengguna'
-  | 'klasik';
+  | 'pengguna';
 
 export const LIMITS = {
   kodeOpd: 80,

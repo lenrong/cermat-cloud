@@ -71,6 +71,7 @@ export const dpaItems = pgTable(
   (t) => [
     index('dpa_items_kode_opd_idx').on(t.kodeOpd),
     index('dpa_items_tahun_idx').on(t.tahun),
+    index('dpa_items_tahun_kode_opd_idx').on(t.tahun, t.kodeOpd),
   ],
 );
 
@@ -119,6 +120,7 @@ export const realisasi = pgTable(
   (t) => [
     index('realisasi_kode_opd_idx').on(t.kodeOpd),
     index('realisasi_tahun_bulan_idx').on(t.tahun, t.bulanIndex),
+    index('realisasi_tahun_kode_opd_idx').on(t.tahun, t.kodeOpd),
     index('realisasi_no_sp2d_idx').on(t.noSp2d),
     index('realisasi_status_rekon_idx').on(t.statusRekon),
   ],
@@ -162,6 +164,9 @@ export const baRekon = pgTable(
     signers: jsonb('signers').$type<BaSigners | null>().default(null),
     catatan: text('catatan').notNull().default(''),
     createdBy: text('created_by').notNull(),
+    sahDiusulkanOlehRole: text('sah_diusulkan_oleh_role').notNull().default(''),
+    sahDiusulkanOlehName: text('sah_diusulkan_oleh_name').notNull().default(''),
+    sahPersetujuanRoles: jsonb('sah_persetujuan_roles').$type<string[]>().notNull().default([]),
     hapusDiusulkanOlehRole: text('hapus_diusulkan_oleh_role').notNull().default(''),
     hapusDiusulkanOlehName: text('hapus_diusulkan_oleh_name').notNull().default(''),
     hapusAlasan: text('hapus_alasan').notNull().default(''),
@@ -171,7 +176,10 @@ export const baRekon = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index('ba_rekon_kode_opd_idx').on(t.kodeOpd)],
+  (t) => [
+    index('ba_rekon_kode_opd_idx').on(t.kodeOpd),
+    index('ba_rekon_tahun_kode_opd_idx').on(t.tahun, t.kodeOpd),
+  ],
 );
 
 export const baRekonItems = pgTable(
@@ -185,6 +193,8 @@ export const baRekonItems = pgTable(
     noSp2d: text('no_sp2d').notNull(),
     tanggalSp2d: text('tanggal_sp2d').notNull().default(''),
     tanggalTransfer: text('tanggal_transfer').notNull().default(''),
+    noSpm: text('no_spm').notNull().default(''),
+    tanggalSpm: text('tanggal_spm').notNull().default(''),
     bulan: text('bulan').notNull(),
     kodeOpd: text('kode_opd').notNull(),
     namaOpd: text('nama_opd').notNull().default(''),
@@ -273,3 +283,28 @@ export const localSessions = pgTable(
   ],
 );
 
+export const registerSp2d = pgTable(
+  'register_sp2d',
+  {
+    id: text('id').primaryKey(),
+    noSp2d: text('no_sp2d').notNull(),
+    tanggalPembuatan: text('tanggal_pembuatan').notNull().default(''),
+    tanggalPencairan: text('tanggal_pencairan').notNull().default(''),
+    bulan: text('bulan').notNull().default(''),
+    bulanIndex: integer('bulan_index').notNull().default(0),
+    tahun: integer('tahun').notNull(),
+    kodeOpd: text('kode_opd').notNull().default(''),
+    unitSkpd: text('unit_skpd').notNull().default(''),
+    namaPenerima: text('nama_penerima').notNull().default(''),
+    keterangan: text('keterangan').notNull().default(''),
+    jenisSp2d: text('jenis_sp2d').notNull().default(''),
+    bruto: doublePrecision('bruto').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('register_sp2d_no_sp2d_uidx').on(t.noSp2d),
+    index('register_sp2d_tahun_jenis_idx').on(t.tahun, t.jenisSp2d),
+    index('register_sp2d_kode_opd_idx').on(t.kodeOpd),
+  ],
+);

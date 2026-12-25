@@ -1049,6 +1049,9 @@ export interface SumberDanaMultiVersiRow {
   kasdaNilai: number;
   finalCount: number;
   finalNilai: number;
+  sisaPagu: number;
+  persenSerapan: number | null;
+  melebihiPagu: boolean;
 }
 
 export function buildSumberDanaMultiVersiSummary(
@@ -1073,6 +1076,9 @@ export function buildSumberDanaMultiVersiSummary(
         kasdaNilai: 0,
         finalCount: 0,
         finalNilai: 0,
+        sisaPagu: 0,
+        persenSerapan: null,
+        melebihiPagu: false,
       };
       map.set(key, cur);
     }
@@ -1105,7 +1111,19 @@ export function buildSumberDanaMultiVersiSummary(
     finBucket.finalNilai += val;
   }
 
-  return Array.from(map.values()).sort((a, b) => {
+  const rows = Array.from(map.values()).map((row) => {
+    const sisaPagu = row.paguDpa - row.finalNilai;
+    const persenSerapan = row.paguDpa > 0 ? (row.finalNilai / row.paguDpa) * 100 : null;
+    const melebihiPagu = row.paguDpa > 0 && row.finalNilai > row.paguDpa;
+    return {
+      ...row,
+      sisaPagu,
+      persenSerapan,
+      melebihiPagu,
+    };
+  });
+
+  return rows.sort((a, b) => {
     if (a.sumberDana === UNASSIGNED) return 1;
     if (b.sumberDana === UNASSIGNED) return -1;
     const aMax = Math.max(a.finalNilai, a.opdNilai, a.perbendNilai, a.kasdaNilai, a.paguDpa);
@@ -1136,6 +1154,8 @@ export async function exportRekapSumberDanaSemuaVersi(
     'Realisasi Versi Kas Daerah (Rp)',
     'Baris Final',
     'Realisasi Keputusan Final (Rp)',
+    'Sisa Pagu (Rp)',
+    'Serapan (%)',
   ];
   styleHeaderRow(ws.addRow(headers), headers.length);
 
@@ -1160,6 +1180,7 @@ export async function exportRekapSumberDanaSemuaVersi(
     totFinCount += s.finalCount;
     totFin += s.finalNilai;
 
+    const serapanRatio = s.paguDpa > 0 ? s.finalNilai / s.paguDpa : null;
     const row = ws.addRow([
       idx + 1,
       s.sumberDana,
@@ -1172,15 +1193,24 @@ export async function exportRekapSumberDanaSemuaVersi(
       s.kasdaNilai,
       s.finalCount,
       s.finalNilai,
+      s.paguDpa > 0 ? s.sisaPagu : 0,
+      serapanRatio != null ? serapanRatio : 0,
     ]);
-    [3, 5, 7, 9, 11].forEach((c) => {
+    [3, 5, 7, 9, 11, 12].forEach((c) => {
       row.getCell(c).numFmt = '#,##0';
     });
     [4, 6, 8, 10].forEach((c) => {
       row.getCell(c).numFmt = '#,##0';
     });
+    row.getCell(13).numFmt = '0.0%';
+    if (s.melebihiPagu) {
+      row.getCell(12).font = { bold: true, color: { argb: 'FFB91C1C' } };
+      row.getCell(13).font = { bold: true, color: { argb: 'FFB91C1C' } };
+    }
   });
 
+  const totSisa = totDpa - totFin;
+  const totSerapan = totDpa > 0 ? totFin / totDpa : 0;
   const totalRow = ws.addRow([
     '',
     'JUMLAH TOTAL',
@@ -1193,17 +1223,20 @@ export async function exportRekapSumberDanaSemuaVersi(
     totKsd,
     totFinCount,
     totFin,
+    totSisa,
+    totSerapan,
   ]);
   for (let c = 1; c <= headers.length; c++) {
     const cell = totalRow.getCell(c);
     cell.font = { bold: true, name: 'Calibri', size: 10 };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   }
-  [3, 4, 5, 6, 7, 8, 9, 10, 11].forEach((c) => {
+  [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].forEach((c) => {
     totalRow.getCell(c).numFmt = '#,##0';
   });
+  totalRow.getCell(13).numFmt = '0.0%';
 
-  [6, 38, 22, 12, 22, 12, 24, 12, 22, 12, 24].forEach((w, i) => {
+  [6, 38, 22, 12, 22, 12, 24, 12, 22, 12, 24, 22, 14].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
 
@@ -1294,6 +1327,8 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
     'Nomor SP2D',
     'Tanggal SP2D',
     'Tanggal Transfer',
+    'Nomor SPM',
+    'Tanggal SPM',
     'Bulan',
     'Perangkat Daerah (SKPD / OPD)',
     'Sub Kegiatan',
@@ -1350,6 +1385,8 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
       it.noSp2d,
       it.tanggalSp2d || '-',
       it.tanggalTransfer || '-',
+      it.noSpm || '-',
+      it.tanggalSpm || '-',
       it.bulan,
       it.namaOpd || it.kodeOpd,
       `${it.kodeSubKeg} ${it.namaSubKeg}`.trim(),
@@ -1364,11 +1401,11 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
       STATUS_LABELS[it.statusRekon as keyof typeof STATUS_LABELS] || it.statusRekon,
       it.alasanRekon || '-',
     ]);
-    row.getCell(10).numFmt = '#,##0';
+    row.getCell(12).numFmt = '#,##0';
     for (let c = 1; c <= colCount; c++) {
       const cell = row.getCell(c);
-      cell.font = { name: 'Calibri', size: 10, bold: c === 15 };
-      cell.alignment = { vertical: 'top', horizontal: c === 1 ? 'center' : c === 10 ? 'right' : 'left', wrapText: true };
+      cell.font = { name: 'Calibri', size: 10, bold: c === 17 };
+      cell.alignment = { vertical: 'top', horizontal: c === 1 ? 'center' : c === 12 ? 'right' : 'left', wrapText: true };
       cell.border = {
         top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
         bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -1389,6 +1426,8 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
     '',
     '',
     '',
+    '',
+    '',
     totalNilai || Number(ba.totalNilai) || 0,
     `${items.length} transaksi telah direkonsiliasi final`,
     '',
@@ -1398,8 +1437,8 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
     '',
     '',
   ]);
-  ws.mergeCells(totalRow.number, 1, totalRow.number, 9);
-  ws.mergeCells(totalRow.number, 11, totalRow.number, colCount);
+  ws.mergeCells(totalRow.number, 1, totalRow.number, 11);
+  ws.mergeCells(totalRow.number, 13, totalRow.number, colCount);
   totalRow.height = 22;
   for (let c = 1; c <= colCount; c++) {
     const cell = totalRow.getCell(c);
@@ -1407,7 +1446,7 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: c <= 9 ? 'right' : c === 10 ? 'right' : 'left',
+      horizontal: c <= 11 ? 'right' : c === 12 ? 'right' : 'left',
     };
     cell.border = {
       top: { style: 'thin', color: { argb: 'FF475569' } },
@@ -1416,7 +1455,7 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
       right: { style: 'thin', color: { argb: 'FF475569' } },
     };
   }
-  totalRow.getCell(10).numFmt = '#,##0';
+  totalRow.getCell(12).numFmt = '#,##0';
 
   ws.addRow([]);
   ws.addRow([]);
@@ -1430,7 +1469,7 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
       pangkat: ba.signers?.opd?.pangkatGolongan || '',
       nip: `NIP. ${ba.signers?.opd?.nip || '________________________'}`,
       startCol: 2,
-      endCol: 5,
+      endCol: 6,
     },
     {
       jabatan: ba.signers?.perbend?.jabatan || 'Pejabat Perbendaharaan',
@@ -1438,8 +1477,8 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
       nama: ba.signers?.perbend?.nama || ba.penandatanganPerbend || '________________________',
       pangkat: ba.signers?.perbend?.pangkatGolongan || '',
       nip: `NIP. ${ba.signers?.perbend?.nip || '________________________'}`,
-      startCol: 7,
-      endCol: 10,
+      startCol: 8,
+      endCol: 12,
     },
     {
       jabatan: ba.signers?.kasda?.jabatan || 'Pejabat Kas Daerah',
@@ -1447,8 +1486,8 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
       nama: ba.signers?.kasda?.nama || ba.penandatanganKasda || '________________________',
       pangkat: ba.signers?.kasda?.pangkatGolongan || '',
       nip: `NIP. ${ba.signers?.kasda?.nip || '________________________'}`,
-      startCol: 12,
-      endCol: 16,
+      startCol: 14,
+      endCol: 18,
     },
   ];
 
@@ -1502,7 +1541,7 @@ export async function exportBaRekonExcel(ba: BaRekon, items: BaRekonItem[]): Pro
   rJabatan.height = 24;
   rUnit.height = 24;
 
-  [6, 24, 14, 14, 11, 28, 34, 30, 32, 18, 22, 24, 24, 24, 24, 18, 28].forEach((w, i) => {
+  [6, 24, 14, 14, 24, 14, 11, 28, 34, 30, 32, 18, 22, 24, 24, 24, 24, 18, 28].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
 
@@ -1553,131 +1592,232 @@ export async function exportAuditTrail(logs: RiwayatLog[]): Promise<void> {
   triggerDownload(buf, 'Riwayat_Jejak_Audit_Rekonsiliasi_APBD.xlsx');
 }
 
-/* ================= CLASSIC 1-SHEET QUICK MAPPER ================= */
-export async function processClassicCombined(
-  dpaFile: File,
-  monthFiles: (File | null)[],
-): Promise<{
-  totalMatched: number;
-  totalUnmatched: number;
-  monthsCount: number;
-  warnings: string[];
-}> {
-  const sdWb = new ExcelJS.Workbook();
-  await sdWb.xlsx.load(await dpaFile.arrayBuffer());
-  const sdWs = sdWb.worksheets[0];
-  const sdMm = buildMergeMap(sdWs);
-  const sdHdr = detectHeader(sdWs, sdMm);
-  if (!sdHdr || !sdHdr.cols.sumberDana) {
-    throw new Error('Header Rekap Sumber Dana tidak dikenali.');
+/* ================= REGISTER SP2D PENCAIRAN (SIPD) PARSER ================= */
+export interface ParsedRegisterSp2dRow {
+  noSp2d: string;
+  tanggalPembuatan: string;
+  tanggalPencairan: string;
+  bulan: string;
+  bulanIndex: number;
+  tahun: number;
+  kodeOpd: string;
+  unitSkpd: string;
+  namaPenerima: string;
+  keterangan: string;
+  jenisSp2d: string;
+  bruto: number;
+}
+
+export interface ParsedRegisterSp2dResult {
+  rows: ParsedRegisterSp2dRow[];
+  totalBruto: number;
+  sheetName: string;
+  skippedDuplicateCount: number;
+  jenisSummary: Array<{ jenis: string; count: number; bruto: number }>;
+  tahunSummary: number[];
+}
+
+function extractKodeOpdFromSp2d(noSp2d: string): string {
+  const m = /\/(\d+\.\d+\.\d+\.\d+\.\d+\.\d+\.\d+\.\d+)\//.exec(noSp2d);
+  return m ? m[1].trim() : '';
+}
+
+function extractJenisFromSp2d(noSp2d: string, rawJenis: string): string {
+  const cleaned = rawJenis.toUpperCase().replace(/[^A-Z]/g, '').trim();
+  if (cleaned === 'LS' || cleaned === 'GU' || cleaned === 'UP' || cleaned === 'TU' || cleaned === 'NIHIL') {
+    return cleaned;
+  }
+  const upper = noSp2d.toUpperCase();
+  if (upper.includes('/GU/')) return 'GU';
+  if (upper.includes('/LS/')) return 'LS';
+  if (upper.includes('/UP/')) return 'UP';
+  if (upper.includes('/TU/')) return 'TU';
+  return cleaned || 'LAINNYA';
+}
+
+function extractYearFromSp2d(noSp2d: string, fallbackYear: number): number {
+  const m = /\/(\d{4})\s*$/.exec(noSp2d.trim());
+  if (m) {
+    const y = Number(m[1]);
+    if (y >= 2000 && y <= 2100) return y;
+  }
+  return fallbackYear;
+}
+
+export async function parseRegisterSp2dExcel(
+  file: File,
+  fallbackTahun: number,
+): Promise<ParsedRegisterSp2dResult> {
+  const buf = await file.arrayBuffer();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf);
+  if (!wb.worksheets.length) {
+    throw new Error('Berkas Excel tidak memiliki lembar kerja (sheet).');
   }
 
-  const byCode = new Map<string, Set<string>>();
-  const byName = new Map<string, Set<string>>();
-  const addTo = (map: Map<string, Set<string>>, k: string, v: string) => {
-    let s = map.get(k);
-    if (!s) {
-      s = new Set();
-      map.set(k, s);
-    }
-    s.add(v);
+  let bestWs: ExcelJS.Worksheet | null = null;
+  let bestMm = new Map<string, string>();
+  let headerRow = -1;
+  let cols = {
+    noSp2d: 0,
+    tanggalPembuatan: 0,
+    tanggalPencairan: 0,
+    unitSkpd: 0,
+    namaPenerima: 0,
+    keterangan: 0,
+    jenisSp2d: 0,
+    bruto: 0,
   };
-  const sc = sdHdr.cols;
-  const sdOpdCol = sc.kodeOpd || sc.kodeUnit || null;
-  for (let r = sdHdr.row + 1; r <= sdWs.rowCount; r++) {
-    const kOpd = sdOpdCol ? toStr(cv(sdWs, r, sdOpdCol, sdMm)) : '';
-    const nOpd = sc.namaOpd ? toStr(cv(sdWs, r, sc.namaOpd, sdMm)) : '';
-    const kSub = sc.kodeSubKeg ? toStr(cv(sdWs, r, sc.kodeSubKeg, sdMm)) : '';
-    const nSub = sc.namaSubKeg ? toStr(cv(sdWs, r, sc.namaSubKeg, sdMm)) : '';
-    const kAk = sc.kodeAkun ? toStr(cv(sdWs, r, sc.kodeAkun, sdMm)) : '';
-    const nAk = sc.namaAkun ? toStr(cv(sdWs, r, sc.namaAkun, sdMm)) : '';
-    const sd = sc.sumberDana ? toStr(cv(sdWs, r, sc.sumberDana, sdMm)) : '';
-    if (!sd) continue;
-    if (isSummaryText(kOpd) || isSummaryText(nOpd) || isSummaryText(kSub) || isSummaryText(kAk) || isSummaryText(sd)) continue;
-    if (kOpd && kSub && kAk) addTo(byCode, `${cleanCode(kOpd)}\u0001${cleanCode(kSub)}\u0001${cleanCode(kAk)}`, sd);
-    if (nOpd && nSub && nAk) addTo(byName, `${cleanName(nOpd)}\u0001${cleanName(nSub)}\u0001${cleanName(nAk)}`, sd);
-  }
 
-  const TARGET_COL = 28; // AB
-  const BULAN_COL = 29; // AC
-  const combined = new ExcelJS.Workbook();
-  const outWs = combined.addWorksheet('Laporan Tahunan');
-  let outRow = 1;
-  let headerWritten = false;
-  let totalMatched = 0;
-  let totalUnmatched = 0;
-  let monthsCount = 0;
-  const warnings: string[] = [];
-
-  for (let i = 0; i < 12; i++) {
-    const file = monthFiles[i];
-    if (!file) continue;
-    monthsCount++;
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(await file.arrayBuffer());
-
-    let recognized = 0;
-    for (const ws of wb.worksheets) {
-      const mm = buildMergeMap(ws);
-      const hdr = detectHeader(ws, mm);
-      if (!hdr) continue;
-      recognized++;
-      const c = hdr.cols;
-      const opdCol = c.kodeOpd || c.kodeUnit || null;
-      const srcColCount = ws.columnCount || 0;
-
-      if (!headerWritten) {
-        const maxCol = Math.max(srcColCount, TARGET_COL, BULAN_COL);
-        for (let col = 1; col <= maxCol; col++) {
-          let val: ExcelJS.CellValue = col <= srcColCount ? simplifyValue(cv(ws, hdr.row, col, mm)) : '';
-          if (col === TARGET_COL) val = 'Sumber Dana';
-          if (col === BULAN_COL) val = 'Bulan';
-          if (val !== '' && val != null) outWs.getCell(outRow, col).value = val;
-          outWs.getCell(outRow, col).font = { bold: true };
+  for (const ws of wb.worksheets) {
+    const mm = buildMergeMap(ws);
+    const maxScan = Math.min(ws.rowCount, 35);
+    for (let r = 1; r <= maxScan; r++) {
+      const found = {
+        noSp2d: 0,
+        tanggalPembuatan: 0,
+        tanggalPencairan: 0,
+        unitSkpd: 0,
+        namaPenerima: 0,
+        keterangan: 0,
+        jenisSp2d: 0,
+        bruto: 0,
+      };
+      const maxCol = Math.min(ws.columnCount || 20, 40);
+      for (let c = 1; c <= maxCol; c++) {
+        const h = norm(cv(ws, r, c, mm));
+        if (!h) continue;
+        if (!found.noSp2d && (h.includes('nomorsp2d') || h.includes('nosp2d') || (h.includes('sp2d') && h.includes('no') && !h.includes('tgl') && !h.includes('tanggal')))) {
+          found.noSp2d = c;
+        } else if (!found.tanggalPembuatan && h.includes('sp2d') && (h.includes('pembuatan') || h.includes('buat'))) {
+          found.tanggalPembuatan = c;
+        } else if (!found.tanggalPencairan && h.includes('sp2d') && (h.includes('pencairan') || h.includes('cair'))) {
+          found.tanggalPencairan = c;
+        } else if (!found.unitSkpd && (h.includes('unitskpd') || h.includes('skpd') || h.includes('opd'))) {
+          found.unitSkpd = c;
+        } else if (!found.namaPenerima && h.includes('penerima')) {
+          found.namaPenerima = c;
+        } else if (!found.keterangan && (h.includes('keterangan') || h.includes('uraian') || h.includes('keperluan'))) {
+          found.keterangan = c;
+        } else if (!found.jenisSp2d && (h.includes('jenissp2d') || h === 'jenis')) {
+          found.jenisSp2d = c;
+        } else if (!found.bruto && (h === 'bruto' || h.includes('nilaibruto') || h.includes('jumlahbruto') || h.includes('brutosp2d'))) {
+          found.bruto = c;
         }
-        outWs.getColumn(TARGET_COL).width = 30;
-        outWs.getColumn(BULAN_COL).width = 12;
-        headerWritten = true;
-        outRow++;
       }
-
-      for (let r = hdr.row + 1; r <= ws.rowCount; r++) {
-        const kOpd = opdCol ? toStr(cv(ws, r, opdCol, mm)) : '';
-        const nOpd = c.namaOpd ? toStr(cv(ws, r, c.namaOpd, mm)) : '';
-        const kSub = c.kodeSubKeg ? toStr(cv(ws, r, c.kodeSubKeg, mm)) : '';
-        const nSub = c.namaSubKeg ? toStr(cv(ws, r, c.namaSubKeg, mm)) : '';
-        const kAk = c.kodeAkun ? toStr(cv(ws, r, c.kodeAkun, mm)) : '';
-        const nAk = c.namaAkun ? toStr(cv(ws, r, c.namaAkun, mm)) : '';
-        if ((!kSub && !nSub) || (!kAk && !nAk)) continue;
-        if (isSummaryText(kOpd) || isSummaryText(nOpd) || isSummaryText(kSub) || isSummaryText(kAk)) continue;
-
-        for (let col = 1; col <= srcColCount; col++) {
-          const v = simplifyValue(cv(ws, r, col, mm));
-          if (v !== '' && v != null) outWs.getCell(outRow, col).value = v;
-        }
-
-        let set = kOpd && kSub && kAk ? byCode.get(`${cleanCode(kOpd)}\u0001${cleanCode(kSub)}\u0001${cleanCode(kAk)}`) : undefined;
-        if (!set && nOpd && nSub && nAk) set = byName.get(`${cleanName(nOpd)}\u0001${cleanName(nSub)}\u0001${cleanName(nAk)}`);
-
-        const sdCell = outWs.getCell(outRow, TARGET_COL);
-        if (set && set.size) {
-          sdCell.value = Array.from(set).join('; ');
-          totalMatched++;
-        } else {
-          sdCell.value = 'TIDAK DITEMUKAN';
-          sdCell.font = { color: { argb: 'FFFF0000' } };
-          totalUnmatched++;
-        }
-        outWs.getCell(outRow, BULAN_COL).value = MONTHS[i];
-        outRow++;
+      if (found.noSp2d && found.bruto) {
+        bestWs = ws;
+        bestMm = mm;
+        headerRow = r;
+        cols = found;
+        break;
       }
     }
-    if (!recognized) warnings.push(`${MONTHS[i]}: tidak ada sheet dikenali`);
+    if (bestWs) break;
   }
 
-  const buf = await combined.xlsx.writeBuffer();
-  const d = new Date();
-  const dateStr = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  triggerDownload(buf, `Laporan_Tahunan_Gabungan_${dateStr}.xlsx`);
-  return { totalMatched, totalUnmatched, monthsCount, warnings };
+  if (!bestWs || headerRow < 1) {
+    throw new Error(
+      'Header Register SP2D tidak dikenali. Pastikan berkas memiliki kolom "Nomor SP2D" dan "Bruto".',
+    );
+  }
+
+  const startRow = headerRow + 1;
+  const dateOrder = cols.tanggalPencairan
+    ? detectDateOrder(bestWs, bestMm, startRow, cols.tanggalPencairan)
+    : 'DMY';
+  const createDateOrder = cols.tanggalPembuatan
+    ? detectDateOrder(bestWs, bestMm, startRow, cols.tanggalPembuatan)
+    : 'DMY';
+
+  const seenSp2d = new Set<string>();
+  const rows: ParsedRegisterSp2dRow[] = [];
+  let skippedDuplicateCount = 0;
+
+  for (let r = startRow; r <= bestWs.rowCount; r++) {
+    const rawNoSp2d = toStr(cv(bestWs, r, cols.noSp2d, bestMm)).replace(/\s+/g, ' ').trim();
+    if (!rawNoSp2d) continue;
+    if (isSummaryText(rawNoSp2d)) continue;
+    if (norm(rawNoSp2d).includes('nomorsp2d') || norm(rawNoSp2d) === 'nosp2d') continue;
+
+    const dedupeKey = rawNoSp2d.toUpperCase();
+    if (seenSp2d.has(dedupeKey)) {
+      skippedDuplicateCount++;
+      continue;
+    }
+    seenSp2d.add(dedupeKey);
+
+    const parsedCair = cols.tanggalPencairan
+      ? parseExcelDate(cv(bestWs, r, cols.tanggalPencairan, bestMm), fallbackTahun, dateOrder)
+      : null;
+    const parsedBuat = cols.tanggalPembuatan
+      ? parseExcelDate(cv(bestWs, r, cols.tanggalPembuatan, bestMm), fallbackTahun, createDateOrder)
+      : null;
+    const activeDate = parsedCair || parsedBuat;
+
+    const unitSkpd = clampStr(
+      cols.unitSkpd ? toStr(cv(bestWs, r, cols.unitSkpd, bestMm)) : '',
+      LIMITS.namaOpd,
+    );
+    const namaPenerima = clampStr(
+      cols.namaPenerima ? toStr(cv(bestWs, r, cols.namaPenerima, bestMm)) : '',
+      LIMITS.penandatangan,
+    );
+    const keterangan = clampStr(
+      cols.keterangan ? toStr(cv(bestWs, r, cols.keterangan, bestMm)) : '',
+      LIMITS.uraian,
+    );
+    const rawJenis = cols.jenisSp2d ? toStr(cv(bestWs, r, cols.jenisSp2d, bestMm)) : '';
+    const bruto = toNum(cv(bestWs, r, cols.bruto, bestMm));
+    const tahun = activeDate?.tahun ?? extractYearFromSp2d(rawNoSp2d, fallbackTahun);
+
+    rows.push({
+      noSp2d: clampStr(rawNoSp2d, LIMITS.noSp2d),
+      tanggalPembuatan: clampStr(
+        parsedBuat?.iso || (cols.tanggalPembuatan ? toStr(cv(bestWs, r, cols.tanggalPembuatan, bestMm)) : ''),
+        LIMITS.tanggalSp2d,
+      ),
+      tanggalPencairan: clampStr(
+        parsedCair?.iso || (cols.tanggalPencairan ? toStr(cv(bestWs, r, cols.tanggalPencairan, bestMm)) : ''),
+        LIMITS.tanggalTransfer,
+      ),
+      bulan: activeDate?.bulan || '',
+      bulanIndex: activeDate?.bulanIndex || 0,
+      tahun,
+      kodeOpd: clampStr(extractKodeOpdFromSp2d(rawNoSp2d), LIMITS.kodeOpd),
+      unitSkpd,
+      namaPenerima,
+      keterangan,
+      jenisSp2d: extractJenisFromSp2d(rawNoSp2d, rawJenis),
+      bruto: Number.isFinite(bruto) ? bruto : 0,
+    });
+  }
+
+  if (!rows.length) {
+    throw new Error('Tidak ada baris SP2D yang terbaca dari berkas Register SP2D.');
+  }
+
+  const jenisMap = new Map<string, { count: number; bruto: number }>();
+  const tahunSet = new Set<number>();
+  let totalBruto = 0;
+
+  for (const row of rows) {
+    totalBruto += row.bruto;
+    tahunSet.add(row.tahun);
+    const cur = jenisMap.get(row.jenisSp2d) || { count: 0, bruto: 0 };
+    cur.count += 1;
+    cur.bruto += row.bruto;
+    jenisMap.set(row.jenisSp2d, cur);
+  }
+
+  return {
+    rows,
+    totalBruto,
+    sheetName: bestWs.name,
+    skippedDuplicateCount,
+    jenisSummary: Array.from(jenisMap.entries())
+      .map(([jenis, v]) => ({ jenis, count: v.count, bruto: v.bruto }))
+      .sort((a, b) => b.count - a.count),
+    tahunSummary: Array.from(tahunSet).sort((a, b) => b - a),
+  };
 }

@@ -8,12 +8,14 @@ import { LOCAL_TOKEN_PREFIX, hashSessionToken } from '../lib/localAuth.ts';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'hendra.keumamuju@gmail.com';
 
+export type AuthRole = 'pending' | 'admin' | 'opd' | 'perbend' | 'kasda';
+
 export interface DbUserProfile {
   id?: number;
   uid: string;
   email: string;
   displayName: string;
-  role: 'pending' | 'admin' | 'opd' | 'perbend' | 'kasda';
+  role: AuthRole;
   kodeOpd: string;
   namaOpd: string;
   nip?: string;
@@ -22,7 +24,7 @@ export interface DbUserProfile {
   noHp?: string;
   isLocalAccount?: boolean;
   isSimulating?: boolean;
-  realRole?: 'pending' | 'admin' | 'opd' | 'perbend' | 'kasda';
+  realRole?: AuthRole;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -77,7 +79,10 @@ export const requireAuth = async (
       }
 
       const acc = rows[0].account;
-      const role = acc.role === 'perbend' || acc.role === 'kasda' || acc.role === 'opd' ? acc.role : 'pending';
+      const role: AuthRole =
+        acc.role === 'perbend' || acc.role === 'kasda' || acc.role === 'opd'
+          ? acc.role
+          : 'pending';
       const localProfile: DbUserProfile = {
         uid: `local:${acc.id}`,
         email: `${acc.username}@lokal`,
@@ -176,12 +181,16 @@ export const requireAuth = async (
       const rawTestRole = String(req.headers['x-test-role'] || '').trim().toLowerCase();
       const rawTestOpd = String(req.headers['x-test-opd'] || '').trim();
       if (rawTestRole === 'perbend' || rawTestRole === 'kasda') {
+        const labelMap: Record<string, string> = {
+          perbend: 'Perbendaharaan',
+          kasda: 'Kas Daerah',
+        };
         req.profile = {
           ...realRow,
           role: rawTestRole,
           kodeOpd: '',
           namaOpd: '',
-          displayName: `[Simulasi ${rawTestRole === 'perbend' ? 'Perbendaharaan' : 'Kas Daerah'}] ${realRow.displayName}`,
+          displayName: `[Simulasi ${labelMap[rawTestRole]}] ${realRow.displayName}`.slice(0, 150),
           isSimulating: true,
           realRole: 'admin',
         };
@@ -214,4 +223,8 @@ export const requireAuth = async (
 
 export function isStaffAllOpd(role: string): boolean {
   return role === 'admin' || role === 'perbend' || role === 'kasda';
+}
+
+export function isCermatRole(role: string): boolean {
+  return role === 'admin' || role === 'opd' || role === 'perbend' || role === 'kasda';
 }
